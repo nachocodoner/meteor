@@ -7,10 +7,12 @@ const vm = require("node:vm");
 
 function startServer(serverFile) {
   const requireFromServer = createRequire(serverFile);
+  const packageExports = {};
   let handler;
   let clientKey;
 
   vm.runInNewContext(readFileSync(serverFile, "utf8"), {
+    exports: packageExports,
     Buffer,
     Math,
     console: { error() {} },
@@ -44,7 +46,8 @@ function startServer(serverFile) {
     },
   });
 
-  function post(tree, query) {
+  async function post(tree, query = {}) {
+    const { promise, resolve } = Promise.withResolvers();
     const request = Object.assign(new EventEmitter(), {
       method: "POST",
       headers: {},
@@ -53,15 +56,18 @@ function startServer(serverFile) {
     const response = {
       setHeader() {},
       writeHead(status) { this.status = status; },
-      end(body) { this.body = body; },
+      end(body) {
+        this.writableEnded = true;
+        resolve({ status: this.status, body: body && JSON.parse(body) });
+      },
     };
     handler(request, response);
     request.emit("data", Buffer.from(JSON.stringify(tree)));
     request.emit("end");
-    return { status: response.status, body: JSON.parse(response.body) };
+    return promise;
   }
 
-  return { key: clientKey, post };
+  return { key: clientKey, post, onBeforeFetch: packageExports.onBeforeFetch };
 }
 
 module.exports = { startServer };
