@@ -163,6 +163,23 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
     this.watchSet = new WatchSet();
   }
 
+  // Both reserve() and _ensureDirectory() can reuse a previous output.
+  // A directory link also has usedAsFile=false. Never write into its source
+  // when the next build needs a real directory at that path.
+  _createDirectory(relPath) {
+    const path = files.pathJoin(this.buildPath, relPath);
+    if (Object.hasOwn(this.previousUsedAsFile, relPath)) {
+      const old = fs.lstatSync(files.convertToOSPath(path), { throwIfNoEntry: false });
+      if (old?.isDirectory()) {
+        this.usedAsFile[relPath] = false;
+        return;
+      }
+      if (old) files.unlink(path);
+    }
+    files.mkdir_p(path, 0o755);
+    this.usedAsFile[relPath] = false;
+  }
+
   // Like mkdir_p, but records in self.usedAsFile that we have created
   // the directories, and takes a path relative to the bundle
   // root. Throws an exception on failure.
@@ -178,30 +195,7 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
       partsSoFar.push(part);
       const partial = partsSoFar.join(files.pathSep);
       if (! (partial in this.usedAsFile)) {
-        let needToMkdir = true;
-        if (partial in this.previousUsedAsFile) {
-          if (this.previousUsedAsFile[partial]) {
-            // was previously used as file, delete it, create a directory
-            try {
-              files.unlink(partial);
-            } catch (e) {
-              // If files.unlink(partial) failed because the file does not
-              // exist, then we can just pretend the unlink succeeded.
-              if (e.code !== "ENOENT") {
-                throw e;
-              }
-            }
-          } else {
-            // is already a directory
-            needToMkdir = false;
-          }
-        }
-
-        if (needToMkdir) {
-          // It's new -- create it
-          files.mkdir_p(files.pathJoin(this.buildPath, partial), 0o755);
-        }
-        this.usedAsFile[partial] = false;
+        this._createDirectory(partial);
       } else if (this.usedAsFile[partial]) {
         // Already exists and is a file. Oops.
         throw new Error(`tried to make ${relPath} a directory but ${partial} is already a file`);
@@ -504,18 +498,7 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
       const shouldBeDirectory = (i < parts.length - 1) || directory;
       if (shouldBeDirectory) {
         if (! (soFar in this.usedAsFile)) {
-          let needToMkdir = true;
-          if (soFar in this.previousUsedAsFile) {
-            if (this.previousUsedAsFile[soFar]) {
-              files.unlink(soFar);
-            } else {
-              needToMkdir = false;
-            }
-          }
-          if (needToMkdir) {
-            files.mkdir_p(files.pathJoin(this.buildPath, soFar), 0o755);
-          }
-          this.usedAsFile[soFar] = false;
+          this._createDirectory(soFar);
         }
       } else {
         this.usedAsFile[soFar] = true;
@@ -1097,33 +1080,41 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
     const live = this.usedAsFile;
     const absolute = path => files.convertToOSPath(files.pathJoin(this.buildPath, path));
     const stat = path => fs.lstatSync(absolute(path), { throwIfNoEntry: false });
-    const directories = new Set([".", ""]);
-    const isLiveDirectory = path => {
-      if (directories.has(path)) return true;
-      // Only remove the topmost stale path. In particular a directory
-      // replaced by a workspace symlink must never be traversed.
-      if (live[path] !== false || !isLiveDirectory(files.pathDirname(path)) ||
-          !stat(path)?.isDirectory()) return false;
-      directories.add(path);
-      return true;
-    };
-
+    const directories = new Map();
     let aliases;
-    const fold = path => path.normalize("NFD").toLowerCase();
-    for (const path of Object.keys(this.previousUsedAsFile)) {
-      if (Object.hasOwn(live, path)) continue;
-      if (files.pathIsAbsolute(path) || path.split("/").includes("..")) continue;
-      if (!isLiveDirectory(files.pathDirname(path))) continue;
-      const old = stat(path);
-      if (!old) continue; // Reserved but never written, or already removed.
-
+    const fold = path => files.pathNormalize(path).normalize("NFD").toLowerCase();
+    const liveAlias = (path, old) => {
       // A case-only rename can leave both spellings pointing at the new
       // output. On case-sensitive filesystems remove the distinct old file.
       if (!aliases) {
         aliases = new Map(Object.keys(live).map(name => [fold(name), name]));
       }
       const alias = aliases.get(fold(path));
-      if (alias && stat(alias)?.ino === old.ino) continue;
+      const entry = alias && stat(alias);
+      return entry && entry.dev === old.dev && entry.ino === old.ino ? alias : null;
+    };
+    const isLiveDirectory = path => {
+      if (directories.has(path)) return directories.get(path);
+      // Only remove the topmost stale path. In particular a directory
+      // replaced by a workspace symlink must never be traversed.
+      // Cache negative results too: every child of a removed tree shares
+      // the same absent parent.
+      directories.set(path, false);
+      if (path && path !== "." && !isLiveDirectory(files.pathDirname(path))) return false;
+      const current = stat(path);
+      if (!current?.isDirectory()) return false;
+      if (live[path] !== false && !liveAlias(path, current)) return false;
+      directories.set(path, true);
+      return true;
+    };
+
+    for (const path of Object.keys(this.previousUsedAsFile)) {
+      if (Object.hasOwn(live, path)) continue;
+      if (files.pathIsAbsolute(path) || path.split("/").some(part => !part || part === "." || part === "..")) continue;
+      if (!isLiveDirectory(files.pathDirname(path))) continue;
+      const old = stat(path);
+      if (!old) continue; // Reserved but never written, or already removed.
+      if (liveAlias(path, old)) continue;
 
       if (old.isDirectory()) {
         if (!this.previousUsedAsFile[path]) {
