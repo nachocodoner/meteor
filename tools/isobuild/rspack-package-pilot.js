@@ -15,7 +15,7 @@ const reviewed = {
   'forwarded.js': 'fa5e78eacf52e351d21ad605e0a4b2b540dba6eef2e6e94ca232922d8ebcd53b',
 };
 
-async function bundle(rspack, inputs) {
+async function bundle(rspack, name, inputs) {
   // Use the bytes selected by Isobuild, not another checkout or a second
   // lookup on disk. A temporary context also isolates app aliases and loaders.
   // Rspack canonicalizes its inputs. Canonicalize context as well, or a
@@ -34,7 +34,14 @@ async function bundle(rspack, inputs) {
         devtool: 'hidden-source-map',
         output: {
           path: join(dir, 'out'), filename: 'graph.js',
-          library: { type: 'commonjs2' }, devtoolNamespace: 'force-ssl-common',
+          library: { type: 'commonjs2' },
+          // Meteor adds its own source URL prefix. Use the same package
+          // paths as the ordinary compiler so saved breakpoints still bind.
+          devtoolModuleFilenameTemplate({ resourcePath }) {
+            const file = resourcePath.replace(/^\.\//, '');
+            const root = inputs.has(file) ? 'packages' : 'generated';
+            return `${root}/${name}/${file}`;
+          },
         },
         module: { rules: [{
           test: /\.js$/, loader: 'builtin:swc-loader',
@@ -105,21 +112,30 @@ export async function tryRspackPackage(batches, { include, mode }, appRoot) {
   // native ESM loader for Rspack without modifying process-wide loader hooks.
   const nativeImport = new Function('url', 'return import(url)');
   const engine = await nativeImport(pathToFileURL(enginePath).href);
-  const result = await Profile.time('rspackPackages.compile', () => bundle(engine.rspack, inputs));
+  const result = await Profile.time('rspackPackages.compile', () =>
+    bundle(engine.rspack, name, inputs));
   // A closed-world canary only. Reproduce the pinned graph and source map
   // before making the first change to any slot. An unfamiliar artifact
   // leaves both original files with the normal compiler. Never execute it to
   // discover whether it works. I/O and compiler exceptions still propagate.
   const digest = createHash('sha256').update(result.data).update('\0')
     .update(JSON.stringify(result.sourceMap)).digest('hex');
-  const expected = '39aee5555eb0cc5e5636bbe02129c97664aedd8ffea1238104e447be3034db1b';
+  const expected = '7967a408ff01ad5f787e8fa4ed88ca0bd3c30a4da2d4556e95e138d5fa3e40a0';
   if (digest !== expected) return fallback(`unreviewed output ${digest}`);
   if (mode === 'shadow') return fallback(`shadow match ${digest}`);
   // Both original ids still resolve through Meteor. Rspack links the closed
   // graph once, including the default export exposed by the deep import.
   const entry = entries.get('force_ssl_common.js');
   const helper = entries.get('forwarded.js');
-  entry.addJavaScript({ ...result, path: internal, sourcePath: internal, mainModule: false, lazy: true });
+  entry.addJavaScript({
+    ...result,
+    // Include the map in the linker key even when the JS bytes are unchanged.
+    hash: digest,
+    path: internal,
+    sourcePath: internal,
+    mainModule: false,
+    lazy: true,
+  });
   for (const [slot, key] of [[entry, 'main'], [helper, 'helper']]) {
     slot.addJavaScript({ data: `module.exports = require("./${internal}").${key};\n` });
     slot.sourceProcessor = null;

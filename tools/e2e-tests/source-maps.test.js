@@ -12,9 +12,14 @@ import {
 } from './helpers';
 import {
   browserInspector,
+  checkBreakpoint,
   checkDebugging,
   checkEmittedMap,
+  expectOriginal,
+  fixtureSource,
+  functionMap,
   hasSource,
+  sourcePosition,
 } from './source-map-helpers';
 import { connectInspector, getInspectorWebSocketUrl } from './inspector';
 
@@ -199,6 +204,94 @@ describe('Regressions / Source Maps /', () => {
     },
     300000,
   );
+
+  test('maps installed package breakpoints and stacks across a warm compiler fallback', async () => {
+    const pkg = 'packages/force-ssl-common';
+    const main = `${pkg}/force_ssl_common.js`;
+    const helper = `${pkg}/forwarded.js`;
+    // Use a local copy so a source-only edit can disqualify the reviewed
+    // package without changing the checkout or clearing the linker cache.
+    await fs.copy(path.resolve(__dirname, '../..', pkg), path.join(appDir, pkg));
+    await fs.appendFile(path.join(appDir, '.meteor/packages'), '\nforce-ssl-common\n');
+    const filename = path.join(appDir, 'package.json');
+    const config = await fs.readJson(filename);
+    config.meteor.modern = {
+      rspackPackages: { mode: 'auto', include: ['force-ssl-common'] },
+    };
+    await fs.writeJson(filename, config);
+    await enableRspack();
+
+    const mainText = await fs.readFile(path.join(appDir, main), 'utf8');
+    const caller = sourcePosition(mainText, 'forwarded(req)');
+    async function checkPackage(helperText, delegated) {
+      ({ buildOutputDir } = await buildMeteorApp(appDir, {
+        commandOptions: ['--directory'],
+      }));
+      builtApp = await runBuiltApp(buildOutputDir, {
+        port: PORT,
+        mongoUrl: 'mongodb://127.0.0.1:27017/unused',
+        env: { NODE_OPTIONS: `--inspect=127.0.0.1:${INSPECTOR_PORT}` },
+      });
+      const inspector = await connectInspector(
+        await getInspectorWebSocketUrl(INSPECTOR_PORT),
+      );
+      try {
+        await inspector.send('Debugger.enable');
+        const fn = "Package['force-ssl-common'].isSslConnection";
+        const { script, map } = await functionMap(inspector, fn);
+        // A silent fallback on the first build would mask broken package maps.
+        const { scriptSource } = await inspector.send('Debugger.getScriptSource', {
+          scriptId: script.scriptId,
+        });
+        expect(scriptSource.includes('__rspack_graph.js')).toBe(delegated);
+        const source = fixtureSource(map, 'forwarded.js', helperText);
+        const entry = fixtureSource(map, 'force_ssl_common.js', mainText);
+        expect(source).toBe(`meteor://💻app/${helper}`);
+        expect(entry).toBe(`meteor://💻app/${main}`);
+
+        // Leave out connection to trigger a real exception in the helper
+        // after inspecting the argument and stepping over the first statement.
+        const { result } = await checkBreakpoint(inspector, {
+          script,
+          map,
+          source,
+          start: sourcePosition(helperText, 'headers || {}'),
+          next: sourcePosition(helperText, 'connection.encrypted'),
+          expression: `(() => {
+            try { ${fn}({ headers: { probe: 'inspected' } }); }
+            catch (error) { return error.stack; }
+          })()`,
+          async onPause([frame, parent]) {
+            expectOriginal(map, parent.location, entry, caller);
+            const local = await inspector.send('Debugger.evaluateOnCallFrame', {
+              callFrameId: frame.callFrameId,
+              expression: 'req.headers.probe',
+            });
+            expect(local.result.value).toBe('inspected');
+          },
+        });
+        const thrown = sourcePosition(helperText, 'encrypted ?');
+        expect(result.value).toContain(
+          `${helper}:${thrown.line}:${thrown.column + 1}`,
+        );
+        expect(result.value).toContain(
+          `${main}:${caller.line}:${caller.column + 1}`,
+        );
+      } finally {
+        inspector.close();
+      }
+    }
+
+    const original = await fs.readFile(path.join(appDir, helper), 'utf8');
+    await checkPackage(original, true);
+    await builtApp.stop();
+    builtApp = null;
+    await cleanupTempDir(buildOutputDir);
+    buildOutputDir = null;
+    const shifted = '\n\n' + original;
+    await fs.writeFile(path.join(appDir, helper), shifted);
+    await checkPackage(shifted, false);
+  }, 600000);
 
   async function checkBuild(
     mode,

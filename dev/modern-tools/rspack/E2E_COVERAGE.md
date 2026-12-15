@@ -53,6 +53,7 @@ Small TypeScript fixture for source-map correctness (#14655); focused debugging 
 | Chromium breakpoints, stepping, and mapped exception frames in modern and legacy browser programs | Run |
 | Lazy-loaded code and rebuilds that shift original source line numbers | Run |
 | Meteor and Rspack server breakpoints, stepping, and mapped error stacks | Run |
+| Node Inspector in an installed server: original package URLs, breakpoint, argument, step, caller and error stack before and after a source edit triggers `rspackPackages` fallback | Build (production) |
 | Debug maps for modern, legacy, and Cordova web programs, plus Rspack's emitted production maps | Build |
 | Babel and SWC legacy map composition; warm Meteor caches update maps when generated JavaScript is unchanged (Rspack cache cleared) | Build (debug) |
 | Debug and production bundles boot and execute eager and lazy browser code | Build |

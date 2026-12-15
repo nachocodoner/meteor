@@ -177,23 +177,10 @@ export function checkEmittedMap(raw, code, relativePath, contents, message) {
   );
 }
 
-export async function checkDebugging(
+export async function checkBreakpoint(
   inspector,
-  request,
-  expression,
-  relativePath,
-  contents,
-  { stepToken = 'adjusted *', checkException = true } = {},
+  { script, map, source, start, next, expression, onPause },
 ) {
-  const { script, map } = await functionMap(
-    inspector,
-    `${expression}.probe`,
-    request,
-  );
-  const source = fixtureSource(map, relativePath, contents);
-  // V8 pauses on the initializer expression, not the declaration keyword.
-  const start = sourcePosition(contents, 'input +');
-  const next = sourcePosition(contents, stepToken);
   const generated = generatedPositionFor(map, { source, ...start });
   expect(generated.line).not.toBeNull();
   const { breakpointId, actualLocation } = await inspector.send(
@@ -212,21 +199,47 @@ export async function checkDebugging(
     event.hitBreakpoints?.includes(breakpointId),
   );
   const evaluation = inspector.send('Runtime.evaluate', {
-    expression: `${expression}.probe(5)`,
+    expression,
     returnByValue: true,
   });
   evaluation.catch(() => {});
   try {
     const pause = await paused;
     expectOriginal(map, pause.callFrames[0].location, source, start);
+    await onPause?.(pause.callFrames);
     const stepped = inspector.waitForEvent('Debugger.paused');
     await inspector.send('Debugger.stepOver');
     expectOriginal(map, (await stepped).callFrames[0].location, source, next);
   } finally {
     await inspector.send('Debugger.removeBreakpoint', { breakpointId });
     await inspector.send('Debugger.resume');
-    await evaluation;
   }
+  return evaluation;
+}
+
+export async function checkDebugging(
+  inspector,
+  request,
+  expression,
+  relativePath,
+  contents,
+  { stepToken = 'adjusted *', checkException = true } = {},
+) {
+  const { script, map } = await functionMap(
+    inspector,
+    `${expression}.probe`,
+    request,
+  );
+  const source = fixtureSource(map, relativePath, contents);
+  await checkBreakpoint(inspector, {
+    script,
+    map,
+    source,
+    // V8 pauses on the initializer expression, not the declaration keyword.
+    start: sourcePosition(contents, 'input +'),
+    next: sourcePosition(contents, stepToken),
+    expression: `${expression}.probe(5)`,
+  });
 
   // Browser Error.stack contains generated positions. CDP supplies those same
   // frames structurally; assert that the thrown frame maps to the exact token.
