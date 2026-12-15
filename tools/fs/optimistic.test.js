@@ -33,7 +33,11 @@ jest.mock("./files", () => ({
   findAppDir: () => null,
 }));
 
-const { optimisticReadMeteorIgnore } = require("./optimistic.ts");
+const {
+  dirtyNodeModulesDirectory,
+  optimisticReadMeteorIgnore,
+  optimisticReadFileWithHash,
+} = require("./optimistic.ts");
 const files = require("./files");
 
 let appDir;
@@ -106,4 +110,35 @@ test("does not reuse a matcher after its environment patterns change", () => {
   expect(after.ignores("user.js")).toBe(false);
   expect(after.ignores("other.js")).toBe(true);
   expect(before.ignores("root.js")).toBe(true);
+});
+
+test("npm source bytes and their hash share one read and invalidate together", () => {
+  const { createHash } = require("node:crypto");
+  const dir = path.join(appDir, "node_modules");
+  const nested = path.join(dir, "a", "node_modules");
+  const file = path.join(nested, "b", "index.ts");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const read = jest.spyOn(files, "readFile");
+
+  const edits = [
+    [null, "one\r\n"],
+    [nested, "two\r\n"],
+    [dir, ""],
+  ];
+  for (const [changed, text] of edits) {
+    fs.writeFileSync(file, text);
+    if (changed) dirtyNodeModulesDirectory(changed);
+    read.mockClear();
+    const expected = {
+      contents: Buffer.from(text),
+      hash: createHash("sha1").update(text).digest("hex"),
+    };
+    expect(optimisticReadFileWithHash(file)).toEqual(expected);
+    expect(optimisticReadFileWithHash(file)).toEqual(expected);
+    expect(read).toHaveBeenCalledTimes(1);
+  }
+
+  fs.unlinkSync(file);
+  dirtyNodeModulesDirectory(dir);
+  expect(() => optimisticReadFileWithHash(file)).toThrow(expect.objectContaining({ code: "ENOENT" }));
 });

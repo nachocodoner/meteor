@@ -14,6 +14,7 @@ The Meteor bundler is made up of key components that enhance your experience in 
 - [**Production dependency copying**](#production-dependency-copying): Avoid retaining rebuild state for a fresh server bundle.
 - [**Tool runtime cache**](#tool-runtime-cache): Skip repeated Reify checks for unchanged tool code.
 - [**External server maps**](#external-server-maps): Avoid embedding a second copy of each server source map.
+- [**npm source reads**](#npm-source-reads): Hash the bytes already read for compiler plugins.
 - [**.meteorignore**](#meteorignore): Exclude files and directories from the bundler to reduce build and watch overhead.
 
 ## Quick start
@@ -73,6 +74,12 @@ Restart the CLI after changing this setting. The existing `METEOR_TOOL_ENABLE_RE
 When Meteor writes a mapped server script, it points the debugger at the `.map` file next to the script. Keep the `.map` files with the server when deploying. Server stack traces continue to use the maps listed in `programs/server/program.json`. Client scripts and build plugins use their existing formats.
 
 This is enabled by default for development and production. If your debugger needs inline maps or the previous `sourceURL` names, set `meteor.modern.externalServerMaps` to `false` in `package.json` and rebuild.
+
+## npm source reads
+
+When Meteor compiles an app, it reads each source under the app's `node_modules` once to supply both the contents and the hash to compiler plugins. This reduces file reads in apps with many TypeScript declarations or `.mjs` files. Meteor still discovers those files and tracks their dependencies.
+
+Set `meteor.modern.singlePassNpmSources` to `false` to use separate reads and hash lookups. Atmosphere package sources, legacy source handlers and static assets keep their existing behavior.
 
 ## Requirements
 

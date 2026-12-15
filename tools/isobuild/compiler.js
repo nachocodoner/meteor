@@ -12,10 +12,12 @@ var linterPluginModule = require('./linter-plugin.js');
 var compileStepModule = require('./compiler-deprecated-compile-step.js');
 var Profile = require('../tool-env/profile').Profile;
 import { SourceProcessorSet } from './build-plugin.js';
+import { getMeteorConfig } from '../tool-env/meteor-config';
 import { NodeModulesDirectory, buildJsImage } from './bundler.js';
 
 import {
   optimisticReadFile,
+  optimisticReadFileWithHash,
   optimisticHashOrNull,
 } from "../fs/optimistic";
 
@@ -540,6 +542,8 @@ var compileUnibuild = Profile(function (options) {
   });
 
   // Add and compile all source files
+  const singlePassNpmSources = isApp && inputSourceArch.kind === "app" &&
+    getMeteorConfig()?.modern?.singlePassNpmSources;
   for (const source of sources) {
     const relPath = source.relPath;
     const fileOptions = _.clone(source.fileOptions) || {};
@@ -607,13 +611,15 @@ api.addAssets('${relPath}', 'client').`);
       continue;
     }
 
-    const contents = optimisticReadFile(absPath);
-    const hash = optimisticHashOrNull(absPath);
-    const file = { contents, hash };
+    const isNonLegacySource = classification.isNonLegacySource();
+    const file = singlePassNpmSources && isNonLegacySource && relPath.startsWith("node_modules/")
+      ? optimisticReadFileWithHash(absPath)
+      : { contents: optimisticReadFile(absPath), hash: optimisticHashOrNull(absPath) };
+    const { contents, hash } = file;
 
     // When files are handled by a new-style compiler plugin, the SourceResource
     // class tracks if each file is actually used.
-    if (classification.isNonLegacySource()) {
+    if (isNonLegacySource) {
       watchSet.addPotentiallyUnusedFile(absPath, hash);
     } else {
       watchSet.addFile(absPath, hash);
@@ -646,7 +652,7 @@ api.addAssets('${relPath}', 'client').`);
       continue;
     }
 
-    if (classification.isNonLegacySource()) {
+    if (isNonLegacySource) {
       // This is source used by a new-style compiler plugin; it will be fully
       // processed later in the bundler.
       resources.push(new SourceResource({

@@ -275,6 +275,18 @@ export const optimisticLStatOrNull = makeCheapPathFunction(
 );
 
 export const optimisticReadFile = makeOptimistic("readFile", readFile);
+
+// Source consumers need both values. Keep them in one optimistic entry so
+// the hash describes the exact bytes read, with one set of dependencies.
+// Hash-only callers must not retain buffers for every file they check.
+export const optimisticReadFileWithHash = makeOptimistic(
+  "readFileWithHash",
+  (path: string) => {
+    const contents = readFile(path) as Buffer;
+    return { contents, hash: sha1(contents) as string };
+  },
+);
+
 export const optimisticReaddir = makeOptimistic("readdir", readdir);
 export const optimisticHashOrNull = makeOptimistic("hashOrNull", (
   path: string,

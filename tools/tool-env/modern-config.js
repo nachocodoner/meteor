@@ -9,6 +9,7 @@ const DEFAULT_MODERN = {
   fastDependencyCopy: true,
   toolRuntimeCache: true,
   externalServerMaps: true,
+  singlePassNpmSources: true,
 };
 
 // Keep the direct API's default (false) distinct from the project default.
