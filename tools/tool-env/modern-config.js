@@ -12,6 +12,7 @@ const DEFAULT_MODERN = {
   coalesceWatchEvents: true,
   fastWatchPaths: true,
   singlePassNpmSources: true,
+  parallelNpmSources: true,
 };
 
 // Keep the direct API's default (false) distinct from the project default.

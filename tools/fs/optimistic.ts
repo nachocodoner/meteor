@@ -14,6 +14,7 @@ import {
   statOrNull,
   lstat,
   readFile,
+  readBufferAsync,
   readdir,
   dependOnPath,
   findAppDir,
@@ -286,6 +287,30 @@ export const optimisticReadFileWithHash = makeOptimistic(
     return { contents, hash: sha1(contents) as string };
   },
 );
+
+type SourceFile = ReturnType<typeof optimisticReadFileWithHash>;
+
+// Keep the same per-path invalidation as the synchronous reader. Subscribe
+// before starting I/O and avoid retaining a promise's build context in cache.
+const optimisticSourceSlot = makeOptimistic(
+  "sourceSlot", (_path: string): { file?: SourceFile } => ({}),
+);
+
+export const readNpmSources = Profile("readNpmSources", async (paths: string[]) => {
+  const results = await Promise.allSettled(paths.map(async path => {
+    const slot = optimisticSourceSlot(path);
+    if (!slot.file) {
+      const contents = await readBufferAsync(path);
+      slot.file = { contents, hash: sha1(contents) as string };
+    }
+    return slot.file;
+  }));
+  // Report errors in discovery order, regardless of completion order.
+  return results.map(result => {
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  });
+});
 
 export const optimisticReaddir = makeOptimistic("readdir", readdir);
 export const optimisticHashOrNull = makeOptimistic("hashOrNull", (
