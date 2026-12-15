@@ -2446,6 +2446,7 @@ class JsImage {
   async write(builder, {
     buildMode,
     fastDependencyCopy = false,
+    parallelDependencyCopy = false,
     externalServerMaps = false,
     // falsy or 'symlink', documented on exports.bundle
     includeNodeModules,
@@ -2650,6 +2651,7 @@ class JsImage {
           to: to,
           npmDiscards: nmd.npmDiscards,
           fastDependencyCopy,
+          parallelDependencyCopy,
           symlink: includeNodeModules === 'symlink'
         };
 
@@ -2861,6 +2863,7 @@ class ServerTarget extends JsImageTarget {
       fastDependencyCopy: global.currentCommand?.name === 'build' &&
         buildMode === 'production' && !includeNodeModules &&
         !!getMeteorConfig()?.modern?.fastDependencyCopy,
+      parallelDependencyCopy: !!getMeteorConfig()?.modern?.parallelDependencyCopy,
     });
 
     // Write package.json and npm-shrinkwrap.json for the dependencies of

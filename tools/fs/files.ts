@@ -1791,9 +1791,16 @@ export const readFile = wrapFsFunc("readFile", fs.readFileSync, [0], {
 // For bounded batches of independent binary I/O. Profile the batch rather
 // than nesting overlapping operations on the profiler's synchronous stack.
 const readAsync = promisify(fs.readFile);
+const writeAsync = promisify(fs.writeFile);
 
 export function readBufferAsync(path: string) {
   return readAsync(convertToOSPath(path));
+}
+
+export async function writeBufferAsync(path: string, data: Buffer, options: fs.WriteFileOptions) {
+  const osPath = convertToOSPath(path);
+  await writeAsync(osPath, data, options);
+  dependOnPath.dirty(osPath);
 }
 
 // Copies a file, which is expected to exist. Parent directories of "to" do not

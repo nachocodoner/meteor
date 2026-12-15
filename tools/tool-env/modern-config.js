@@ -7,6 +7,7 @@ const DEFAULT_MODERN = {
   watcher: true,
   cordova: true,
   fastDependencyCopy: true,
+  parallelDependencyCopy: true,
   toolRuntimeCache: true,
   externalServerMaps: true,
   coalesceWatchEvents: true,

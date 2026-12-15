@@ -46,6 +46,9 @@ const ENABLE_IN_PLACE_BUILDER_REPLACEMENT =
   (process.platform !== 'win32') &&
   ! process.env.METEOR_DISABLE_BUILDER_IN_PLACE;
 
+const COPY_BATCH_SIZE = 16;
+const MAX_BATCH_FILE_SIZE = 256 * 1024;
+
 // Scratch directories Meteor itself creates directly inside a node_modules
 // directory (or one of its @scope directories) that is about to be copied:
 //   .temp-<token>            meteorNpm.rebuildIfNonPortable
@@ -667,6 +670,7 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
   // - specificFiles: just copy these paths (specified as relative to 'to').
   // - symlink: true if the directory should be symlinked instead of copying
   // - fastDependencyCopy: skip rebuild bookkeeping for fresh server dependencies
+  // - parallelDependencyCopy: overlap small, independent one-shot copies
   // - preserveCopiedExternalLinks: retain filtered external file links only
   //   when their resolved target is copied elsewhere in this builder
   copyDirectory(options) {
@@ -681,6 +685,7 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
     specificFiles,
     symlink,
     fastDependencyCopy = false,
+    parallelDependencyCopy = false,
     npmDiscards,
     // Optional predicate to filter files and directories.
     filter,
@@ -716,6 +721,8 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
 
     const rootDir = realpath(from);
     const oneShot = fastDependencyCopy && this.resetBuildPath && !symlink;
+    // Windows short names can alias otherwise distinct destinations.
+    const parallel = oneShot && parallelDependencyCopy && process.platform !== "win32";
     const recordCopiedRoot = (source, destination) => {
       const destinations = this.copiedSourceRoots.get(source) || [];
       destinations.push(destination);
@@ -724,6 +731,17 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
     if (!symlink) {
       recordCopiedRoot(rootDir, to);
     }
+
+    const batch = new Map();
+    const flush = async () => {
+      const results = await Promise.allSettled(Array.from(batch.values(),
+        ({ from, to }) => copyFile(from, to, true, true)));
+      batch.clear();
+      // Do not let a failed build remove staging while I/O is still active.
+      for (const result of results) {
+        if (result.status === "rejected") throw result.reason;
+      }
+    };
 
     const walk = async (absFrom, relTo) => {
       if (symlink && ! (relTo in this.usedAsFile)) {
@@ -737,6 +755,10 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
         return;
       }
 
+      // An earlier tree can contain a symlink under another spelling of
+      // this directory or file. Writing through it can affect a sibling.
+      // In those directories, check the actual destination before batching.
+      let checkTargets = parallel && !!this._outputStat(relTo);
       this._ensureDirectory(relTo);
 
       let items;
@@ -842,6 +864,22 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
           continue;
         }
 
+        // Only batch distinct, simple sibling names. Drain before directory
+        // transitions, links or possible aliases so overwrites stay ordered.
+        const fresh = oneShot && fileStatus.isFile() && !(thisRelTo in this.usedAsFile);
+        const canBatch = parallel && fresh && items.length >= COPY_BATCH_SIZE &&
+          !dereferencedExternalPath && fileStatus.size <= MAX_BATCH_FILE_SIZE &&
+          /^[a-zA-Z0-9._-]+$/.test(item) &&
+          (!checkTargets || !this._outputStat(thisRelTo));
+        if (batch.size && (!canBatch || batch.has(item.toLowerCase()))) {
+          await flush();
+        }
+        if (canBatch) {
+          batch.set(item.toLowerCase(), { from: thisAbsFrom, to: thisRelTo });
+          if (batch.size === COPY_BATCH_SIZE) await flush();
+          continue;
+        }
+
         if (isDirectory) {
           if (dereferencedExternalPath) {
             recordCopiedRoot(dereferencedExternalPath, thisRelTo);
@@ -895,6 +933,7 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
           }
 
           if (await symlinkIfPossible(linkSource, linkTarget)) {
+            checkTargets = true;
             // A symlink counts as a file, as far as "can you put
             // something under it" goes.
             this.usedAsFile[thisRelTo] = true;
@@ -902,63 +941,69 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
           }
         }
 
-        // A one-shot server build won't reuse hashes or cached file buffers.
-        // Keep the normal walk above for filtering, links and workspace paths.
-        if (oneShot && fileStatus.isFile() && !(thisRelTo in this.usedAsFile)) {
-          let stat, content;
-          try {
-            // A filter or concurrent npm operation may have replaced the entry.
-            stat = files.statOrNull(thisAbsFrom);
-            if (!stat?.isFile()) continue;
-            content = files.readFile(thisAbsFrom);
-          } catch (e) {
-            if (e.code === "ENOENT") continue;
-            // No destination was touched. Fall through to the normal reader.
-          }
+        await copyFile(thisAbsFrom, thisRelTo, fresh, false);
+      }
+      if (batch.size) await flush();
+    };
 
-          if (content !== undefined) {
-            try {
-              files.writeFile(files.pathResolve(this.buildPath, thisRelTo), content, {
-                flag: "wx",
-                mode: (stat.mode & 0o100) ? 0o777 : 0o666,
-              });
-              this.usedAsFile[thisRelTo] = true;
-              continue;
-            } catch (e) {
-              // Aliases and filesystems without exclusive creation can use
-              // the normal writer. Never retry a potentially partial write.
-              if (e.code !== "EEXIST" && e.syscall !== "open") throw e;
-            }
-          }
+    const copyFile = async (source, target, fresh, concurrent) => {
+      const dest = files.pathResolve(this.buildPath, target);
+      // A one-shot server build won't reuse hashes or cached file buffers.
+      if (fresh) {
+        let stat, content;
+        try {
+          // A filter or concurrent npm operation may have replaced the entry.
+          stat = files.statOrNull(source);
+          if (!stat?.isFile()) return;
+          if (stat.size > MAX_BATCH_FILE_SIZE) concurrent = false;
+          content = concurrent ? await files.readBufferAsync(source) : files.readFile(source);
+        } catch (e) {
+          if (e.code === "ENOENT") return;
+          if (concurrent && e.code !== "EISDIR") throw e;
+          // No destination was touched. Fall through to the normal reader.
         }
 
-        // Fall back to copying the file, but make sure it's really a file
-        // first, just in case it was a symbolic link to a directory that
-        // could not be created above.
-        fileStatus = optimisticStatOrNull(thisAbsFrom);
-        if (fileStatus && fileStatus.isFile()) {
-          const hash = optimisticHashOrNull(thisAbsFrom);
-
-          if (this.previousWrittenHashes[thisRelTo] !== hash) {
-            const content = optimisticReadFile(thisAbsFrom);
-
-            const dest = files.pathResolve(this.buildPath, thisRelTo);
-            // Match files.copyFile: preserve executability, but let umask
-            // decide permissions even when copying from a read-only tree.
-            const mode = (fileStatus.mode & 0o100) ? 0o777 : 0o666;
-            if (!this.resetBuildPath && this._outputStat(thisRelTo)?.isSymbolicLink()) {
-              // A link in the old bundle can point back into the workspace.
-              // Rename over the link instead of writing to its target.
-              await atomicallyRewriteFile(dest, content, { mode });
+        if (content !== undefined) {
+          const options = { flag: "wx", mode: (stat.mode & 0o100) ? 0o777 : 0o666 };
+          try {
+            if (concurrent) {
+              await files.writeBufferAsync(dest, content, options);
             } else {
-              files.writeFile(dest, content, { mode });
+              files.writeFile(dest, content, options);
+            }
+            this.usedAsFile[target] = true;
+            return;
+          } catch (e) {
+            // Aliases and filesystems without exclusive creation can use
+            // the normal writer. Never retry a potentially partial write.
+            if (e.code !== "EEXIST" && e.syscall !== "open") throw e;
+            if (concurrent && !["EEXIST", "ENOTSUP", "EOPNOTSUPP", "EINVAL", "ENOSYS"].includes(e.code)) {
+              throw e;
             }
           }
-
-          this.writtenHashes[thisRelTo] = hash;
-          this.usedAsFile[thisRelTo] = true;
         }
       }
+
+      // The fallback may be a symlink to a directory that could not be
+      // created above. Verify the source is a regular file before reading.
+      const stat = optimisticStatOrNull(source);
+      if (!stat?.isFile()) return;
+      const hash = optimisticHashOrNull(source);
+      if (this.previousWrittenHashes[target] !== hash) {
+        const content = optimisticReadFile(source);
+        // Preserve executability, but let umask decide permissions even
+        // when copying from a read-only tree.
+        const mode = (stat.mode & 0o100) ? 0o777 : 0o666;
+        if (!this.resetBuildPath && this._outputStat(target)?.isSymbolicLink()) {
+          // A link in the old bundle can point back into the workspace.
+          // Rename over the link instead of writing to its target.
+          await atomicallyRewriteFile(dest, content, { mode });
+        } else {
+          files.writeFile(dest, content, { mode });
+        }
+      }
+      this.writtenHashes[target] = hash;
+      this.usedAsFile[target] = true;
     };
 
     await walk(rootDir, to);
