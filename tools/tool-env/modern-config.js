@@ -9,6 +9,7 @@ const DEFAULT_MODERN = {
   fastDependencyCopy: true,
   toolRuntimeCache: true,
   externalServerMaps: true,
+  fastWatchPaths: true,
   singlePassNpmSources: true,
 };
 

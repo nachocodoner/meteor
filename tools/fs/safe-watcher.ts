@@ -176,9 +176,6 @@ function getPackageWarehouseRoots(): string[] {
 }
 
 function shouldIgnorePath(absPath: string): boolean {
-  const posixPath = toPosixPath(absPath);
-  const parts = posixPath.split('/');
-
   const cwd = toPosixPath(process.cwd());
   const isWithinCwd = absPath.startsWith(cwd);
 
@@ -193,20 +190,34 @@ function shouldIgnorePath(absPath: string): boolean {
     return true;
   }
 
+  const fastPaths = getMeteorConfig()?.modern?.fastWatchPaths;
+  // Optimism repeatedly subscribes to this exact directory. Its children
+  // still need the symlink checks below, even for an existing watch.
+  if (fastPaths && absPath === `${cwd}/node_modules`) {
+    return true;
+  }
+
+  // watchModern has already converted absPath to a POSIX path.
+  const parts = absPath.split('/');
+  const meteorIndex = parts.indexOf(".meteor");
   // Downloaded package versions are installed atomically and immutable. Watching
   // their contents creates hundreds of native subscriptions without enabling a
   // development workflow; package selection changes are watched in the app.
-  for (const packageWarehouseRoot of getPackageWarehouseRoots()) {
-    const relativeToWarehouse = pathRelative(packageWarehouseRoot, posixPath);
-    if (relativeToWarehouse === "" ||
-        (!relativeToWarehouse.startsWith("..") && !relativeToWarehouse.startsWith("/"))) {
-      return true;
+  // Both default roots contain a .meteor segment. Keep the full comparison
+  // for custom warehouses, relative inputs and Windows drive/case handling.
+  if (!fastPaths || meteorIndex !== -1 || process.platform === "win32" ||
+      !absPath.startsWith("/") || process.env.METEOR_WAREHOUSE_DIR) {
+    for (const packageWarehouseRoot of getPackageWarehouseRoots()) {
+      const relativeToWarehouse = pathRelative(packageWarehouseRoot, absPath);
+      if (relativeToWarehouse === "" ||
+          (!relativeToWarehouse.startsWith("..") && !relativeToWarehouse.startsWith("/"))) {
+        return true;
+      }
     }
   }
 
   // Check for .meteor: allow the .meteor directory itself,
   // but ignore its "local" subdirectory (or any immediate child folder that indicates cache).
-  const meteorIndex = parts.indexOf(".meteor");
   if (meteorIndex !== -1) {
     const nextPart = parts[meteorIndex + 1];
     if (nextPart && nextPart === "local") {
@@ -448,7 +459,6 @@ function startNewEntry(absPath: string): Entry {
  * ensures that a Parcel watcher is subscribed to a covering directory.
  */
 export function watch (absPath: string, callback: ChangeCallback): SafeWatcher {
-  // @ts-ignore
   if (!getMeteorConfig()?.modern?.watcher) {
     // @ts-ignore
     return watchLegacy(absPath, callback);
@@ -512,7 +522,6 @@ const watchModern =
  * If the provided path is a file, its parent directory is used.
  */
 export function addWatchRoot(absPath: string) {
-  // @ts-ignore
   if (!getMeteorConfig()?.modern?.watcher) {
     // @ts-ignore
     return addWatchRootLegacy(absPath);
@@ -545,7 +554,6 @@ async function safeUnsubscribeSub(root: string) {
 }
 
 export async function closeAllWatchers() {
-  // @ts-ignore
   if (!getMeteorConfig()?.modern?.watcher) {
     // @ts-ignore
     return closeAllWatchersLegacy();

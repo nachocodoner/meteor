@@ -40,7 +40,8 @@ export function initMeteorConfig(appDir = process.cwd()) {
 
 /**
  * Gets the current Meteor configuration.
- * @returns {Object} - The current Meteor configuration object.
+ * @returns {{ modern?: ReturnType<typeof resolveModernConfig> } | null | undefined}
+ * The current configuration, if initialized.
  */
 export function getMeteorConfig() {
   return meteorConfig;

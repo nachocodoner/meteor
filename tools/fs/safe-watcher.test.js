@@ -5,6 +5,7 @@ const mockSubscribe = jest.fn(async () => ({ unsubscribe: mockUnsubscribe }));
 const mockWatchFile = jest.fn();
 const mockUnwatchFile = jest.fn();
 let mockIsCheckout = false;
+let mockFastWatchPaths = true;
 
 jest.mock(
   "@parcel/watcher",
@@ -26,7 +27,7 @@ jest.mock("../tool-env/profile", () => ({
 }));
 
 jest.mock("../tool-env/meteor-config", () => ({
-  getMeteorConfig: () => ({ modern: { watcher: true } }),
+  getMeteorConfig: () => ({ modern: { watcher: true, fastWatchPaths: mockFastWatchPaths } }),
 }));
 
 jest.mock("./files", () => ({
@@ -62,6 +63,7 @@ const watch = (filePath, callback = jest.fn()) => {
 
 beforeEach(() => {
   mockIsCheckout = false;
+  mockFastWatchPaths = true;
   delete process.env.METEOR_WAREHOUSE_DIR;
   mockSubscribe.mockClear();
   mockUnsubscribe.mockClear();
@@ -130,4 +132,38 @@ test("honors METEOR_WAREHOUSE_DIR and watches local packages", async () => {
   expect(mockSubscribe).toHaveBeenCalledTimes(1);
   expect(mockSubscribe.mock.calls[0][0]).toBe("/app/packages/local-package/client");
   expect(mockWatchFile).not.toHaveBeenCalled();
+});
+
+test.each([true, false])("warehouse overrides and linked packages (fastWatchPaths: %s)", async fast => {
+  mockFastWatchPaths = fast;
+  const cwd = `/workspace-${fast}`;
+  const npm = `${cwd}/node_modules`;
+  const link = `${npm}/linked`;
+  const files = require("./files");
+  jest.spyOn(process, "cwd").mockReturnValue(cwd);
+  jest.spyOn(files, "lstat").mockImplementation(p => ({ isSymbolicLink: () => p === link }));
+  try {
+    watch(npm);
+    watch(`${npm}/plain/index.js`);
+    watch(link);
+    watch(`${link}/main.js`);
+    watch(`${link}-other/main.js`);
+    watch(`${cwd}/imports/node_modules/local/main.js`);
+    watch(`${cwd}/.meteor/local/modern/main.js`);
+    watch("/home/tester/.meteor/packages-local/foo.js");
+    process.env.METEOR_WAREHOUSE_DIR = "/cache";
+    watch("/cache/packages/a/main.js");
+    delete process.env.METEOR_WAREHOUSE_DIR;
+    watch("/cache/packages/a/main.js");
+    await flushPromises();
+    expect(mockWatchFile.mock.calls.map(([p]) => p)).toEqual([link, `${link}/main.js`]);
+    expect(mockSubscribe.mock.calls.map(([p]) => p)).toEqual([
+      `${cwd}/imports/node_modules/local`,
+      `${cwd}/.meteor/local/modern`,
+      "/home/tester/.meteor/packages-local",
+      "/cache/packages/a",
+    ]);
+  } finally {
+    jest.restoreAllMocks();
+  }
 });
