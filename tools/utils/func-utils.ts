@@ -1,13 +1,13 @@
 type EmptyFunction = () => void;
 type AnyFunction = (...args: any[]) => any;
 
-// Return a function that coalesceses calls to fn that occur within delay
-// milliseconds of each other, and prevents overlapping invocations of fn
-// by postponing the next invocation until after fn's fiber finishes.
+// Check once at the first deadline. Calls made during the check request
+// a follow-up after the callback returns.
 export function coalesce<TContext>(
   delayMs: number,
   callback: EmptyFunction,
   context?: TContext,
+  mergePending = true,
 ): EmptyFunction {
   let pending = false;
   let inProgress = 0;
@@ -29,13 +29,14 @@ export function coalesce<TContext>(
       return;
     }
 
+    pending = mergePending;
     new Promise(
       resolve => setTimeout(resolve, actualDelayMs)
     ).then(function thenCallback() {
       // Now that the timeout has fired, set inProgress to 1 so that
       // (until the callback is complete and we set inProgress to 0 again)
       // any calls to coalescingWrapper will increment inProgress to
-      // indicate that at least one other caller wants fiberCallback to be
+      // indicate that at least one other caller wants the callback to be
       // called again when the original callback is complete.
       pending = false;
       inProgress = 1;

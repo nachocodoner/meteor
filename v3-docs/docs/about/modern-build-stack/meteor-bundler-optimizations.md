@@ -562,7 +562,12 @@ If you run into issues with the new watcher, you can revert to the previous impl
 }
 ```
 
-The modern watcher uses the OS's native file watching with a performance-first approach. Both modern and legacy watchers support environment variables for polling, useful in edge cases like WSL with host, volumes, or remote setups.
+The modern watcher enables two optimizations by default. You can turn either one off independently in `package.json`:
+
+- `meteor.modern.fastWatchPaths`: avoids repeated path comparisons when registering watches for the project's `node_modules` directory and paths outside the package warehouse. Linked packages still use polling.
+- `meteor.modern.coalesceWatchEvents`: checks each path once per burst of notifications. The first event starts a 100 ms window, configurable with `METEOR_FILE_WATCH_COALESCE_MS`. Set this option to `false` to schedule a check for each event.
+
+Restart `meteor run` after changing watcher options. Both modern and legacy watchers support environment variables for polling, useful in edge cases like WSL with host, volumes, or remote setups.
 
 To enable polling, run your Meteor app with:
 

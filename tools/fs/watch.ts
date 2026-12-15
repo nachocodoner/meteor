@@ -4,6 +4,7 @@ import * as safeWatcher from "./safe-watcher";
 import { createHash } from "crypto";
 import { coalesce } from "../utils/func-utils";
 import { Profile } from "../tool-env/profile";
+import { getMeteorConfig } from "../tool-env/meteor-config";
 import {
   optimisticHashOrNull,
   optimisticStatOrNull,
@@ -595,6 +596,8 @@ export class Watcher {
     // additional calls if they happen within that window of time, so that
     // a rapid succession of calls will tend to trigger only one inspection
     // of the file system.
+    const modern = getMeteorConfig()?.modern;
+    const mergePending = !!(modern?.watcher && modern.coalesceWatchEvents);
     return coalesce<WatchSet>(WATCH_COALESCE_MS, () => {
       if (this.stopped) {
         return;
@@ -653,7 +656,7 @@ export class Watcher {
         // XXX #3335 We probably should check again in a second, due to low
         // filesystem modtime resolution.
       }
-    });
+    }, undefined, mergePending);
   }
 
   private mustNotExist(absPath: string) {
