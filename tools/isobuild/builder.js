@@ -657,6 +657,7 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
   //   entries that end with a slash if it's a directory.
   // - specificFiles: just copy these paths (specified as relative to 'to').
   // - symlink: true if the directory should be symlinked instead of copying
+  // - fastDependencyCopy: skip rebuild bookkeeping for fresh server dependencies
   // - preserveCopiedExternalLinks: retain filtered external file links only
   //   when their resolved target is copied elsewhere in this builder
   copyDirectory(options) {
@@ -670,6 +671,7 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
     ignore,
     specificFiles,
     symlink,
+    fastDependencyCopy = false,
     npmDiscards,
     // Optional predicate to filter files and directories.
     filter,
@@ -704,6 +706,7 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
     }
 
     const rootDir = realpath(from);
+    const oneShot = fastDependencyCopy && this.resetBuildPath && !symlink;
     const recordCopiedRoot = (source, destination) => {
       const destinations = this.copiedSourceRoots.get(source) || [];
       destinations.push(destination);
@@ -773,7 +776,9 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
           return cachedExternalPath = isExternal && real;
         };
 
-        let fileStatus = optimisticLStatOrNull(thisAbsFrom);
+        let fileStatus = oneShot
+          ? files.lstat(thisAbsFrom, { throwIfNoEntry: false })
+          : optimisticLStatOrNull(thisAbsFrom);
         let dereferencedExternalPath = false;
 
         if (! symlink &&
@@ -878,6 +883,35 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
             // something under it" goes.
             this.usedAsFile[thisRelTo] = true;
             continue;
+          }
+        }
+
+        // A one-shot server build won't reuse hashes or cached file buffers.
+        // Keep the normal walk above for filtering, links and workspace paths.
+        if (oneShot && fileStatus.isFile() && !(thisRelTo in this.usedAsFile)) {
+          // A filter or concurrent npm operation may have removed the entry
+          // or replaced it with a directory since the first lstat.
+          const stat = files.statOrNull(thisAbsFrom);
+          if (!stat?.isFile()) continue;
+          let content;
+          try {
+            content = files.readFile(thisAbsFrom);
+          } catch (e) {
+            if (e.code === "ENOENT") continue;
+            throw e;
+          }
+
+          try {
+            files.writeFile(files.pathResolve(this.buildPath, thisRelTo), content, {
+              flag: "wx",
+              mode: (stat.mode & 0o100) ? 0o777 : 0o666,
+            });
+            this.usedAsFile[thisRelTo] = true;
+            continue;
+          } catch (e) {
+            // Case-insensitive aliases can collide even for distinct paths.
+            // Let the normal copy below handle the existing destination.
+            if (e.code !== "EEXIST") throw e;
           }
         }
 

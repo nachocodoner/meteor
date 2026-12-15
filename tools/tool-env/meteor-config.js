@@ -29,18 +29,25 @@ const DEFAULT_MODERN = {
  *                             If false, disables all modern features. If an object, merges with defaults.
  * @returns {Object} - The normalized modern configuration object.
  */
-export const normalizeModernConfig = (r = false) => Object.fromEntries(
-  Object.entries(DEFAULT_MODERN).map(([k, def]) => [
-    k,
-    r === true
-      ? def
-      : r === false || r?.[k] === false
-        ? false
-        : typeof r?.[k] === 'object'
-          ? { ...r[k] }
-          : def,
-  ]),
-);
+export const normalizeModernConfig = (r = false) => {
+  const modern = Object.fromEntries(
+    Object.entries(DEFAULT_MODERN).map(([k, def]) => [
+      k,
+      r === true
+        ? def
+        : r === false || r?.[k] === false
+          ? false
+          : typeof r?.[k] === 'object'
+            ? { ...r[k] }
+            : def,
+    ]),
+  );
+  // Experimental options require an explicit opt-in, even with modern: true.
+  if (r?.fastDependencyCopy === true) {
+    modern.fastDependencyCopy = true;
+  }
+  return modern;
+};
 
 /**
  * Initializes the Meteor configuration based on the application directory.
