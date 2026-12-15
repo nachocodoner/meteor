@@ -1,9 +1,7 @@
 import assert from "assert";
 import fs from "fs";
 import {WatchSet, readAndWatchFile, sha1} from '../fs/watch';
-import files, {
-  symlinkWithOverwrite, realpath, rm_recursive_deferred,
-} from '../fs/files';
+import files, { symlinkWithOverwrite, realpath } from '../fs/files';
 import NpmDiscards from './npm-discards';
 import {Profile} from '../tool-env/profile';
 import {
@@ -140,6 +138,7 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
         this.previousWrittenHashes = previousBuilder.writtenHashes;
         this.previousUsedAsFile = previousBuilder.usedAsFile;
         this.previousCreatedSymlinks = previousBuilder.createdSymlinks;
+        this._previousAlias = this._aliasCheck(this.previousUsedAsFile);
 
         resetBuildPath = false;
       } else {
@@ -163,18 +162,44 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
     this.watchSet = new WatchSet();
   }
 
+  // Inspect the current destination, not a cached stat of a prior build.
+  _outputStat(relPath) {
+    const path = files.convertToOSPath(files.pathJoin(this.buildPath, relPath));
+    return fs.lstatSync(path, { throwIfNoEntry: false });
+  }
+
+  // Case-only renames and Unicode normalization can give the same directory
+  // entry two spellings. Only build an index when a spelling actually differs.
+  _aliasCheck(paths) {
+    let aliases;
+    const fold = path => files.pathNormalize(path).normalize("NFD").toLowerCase();
+    return (path, old) => {
+      if (!aliases) {
+        aliases = new Map(Object.keys(paths).map(name => [fold(name), name]));
+      }
+      const alias = aliases.get(fold(path));
+      const entry = alias && this._outputStat(alias);
+      return entry && entry.dev === old.dev && entry.ino === old.ino;
+    };
+  }
+
   // Both reserve() and _ensureDirectory() can reuse a previous output.
   // A directory link also has usedAsFile=false. Never write into its source
   // when the next build needs a real directory at that path.
   _createDirectory(relPath) {
     const path = files.pathJoin(this.buildPath, relPath);
-    if (Object.hasOwn(this.previousUsedAsFile, relPath)) {
-      const old = fs.lstatSync(files.convertToOSPath(path), { throwIfNoEntry: false });
+    if (!this.resetBuildPath) {
+      const old = this._outputStat(relPath);
       if (old?.isDirectory()) {
         this.usedAsFile[relPath] = false;
         return;
       }
-      if (old) files.unlink(path);
+      if (old) {
+        if (!Object.hasOwn(this.previousUsedAsFile, relPath) && !this._previousAlias(relPath, old)) {
+          throw new Error(`Cannot replace unexpected file at ${path}`);
+        }
+        files.unlink(path);
+      }
     }
     files.mkdir_p(path, 0o755);
     this.usedAsFile[relPath] = false;
@@ -917,20 +942,17 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
           if (this.previousWrittenHashes[thisRelTo] !== hash) {
             const content = optimisticReadFile(thisAbsFrom);
 
-            files.writeFile(
-                files.pathResolve(this.buildPath, thisRelTo),
-                // The reason we call files.writeFile here instead of
-                // files.copyFile is so that we can read the file using
-                // optimisticReadFile instead of files.createReadStream.
-                content,
-                // Logic borrowed from files.copyFile: "Create the file as
-                // readable and writable by everyone, and executable by everyone
-                // if the original file is executably by owner. (This mode will be
-                // modified by umask.) We don't copy the mode *directly* because
-                // this function is used by 'meteor create' which is copying from
-                // the read-only tools tree into a writable app."
-                { mode: (fileStatus.mode & 0o100) ? 0o777 : 0o666 },
-            );
+            const dest = files.pathResolve(this.buildPath, thisRelTo);
+            // Match files.copyFile: preserve executability, but let umask
+            // decide permissions even when copying from a read-only tree.
+            const mode = (fileStatus.mode & 0o100) ? 0o777 : 0o666;
+            if (!this.resetBuildPath && this._outputStat(thisRelTo)?.isSymbolicLink()) {
+              // A link in the old bundle can point back into the workspace.
+              // Rename over the link instead of writing to its target.
+              await atomicallyRewriteFile(dest, content, { mode });
+            } else {
+              files.writeFile(dest, content, { mode });
+            }
           }
 
           this.writtenHashes[thisRelTo] = hash;
@@ -1078,21 +1100,8 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
 
   async _removeStaleOutputs() {
     const live = this.usedAsFile;
-    const absolute = path => files.convertToOSPath(files.pathJoin(this.buildPath, path));
-    const stat = path => fs.lstatSync(absolute(path), { throwIfNoEntry: false });
     const directories = new Map();
-    let aliases;
-    const fold = path => files.pathNormalize(path).normalize("NFD").toLowerCase();
-    const liveAlias = (path, old) => {
-      // A case-only rename can leave both spellings pointing at the new
-      // output. On case-sensitive filesystems remove the distinct old file.
-      if (!aliases) {
-        aliases = new Map(Object.keys(live).map(name => [fold(name), name]));
-      }
-      const alias = aliases.get(fold(path));
-      const entry = alias && stat(alias);
-      return entry && entry.dev === old.dev && entry.ino === old.ino ? alias : null;
-    };
+    const liveAlias = this._aliasCheck(live);
     const isLiveDirectory = path => {
       if (directories.has(path)) return directories.get(path);
       // Only remove the topmost stale path. In particular a directory
@@ -1101,7 +1110,7 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
       // the same absent parent.
       directories.set(path, false);
       if (path && path !== "." && !isLiveDirectory(files.pathDirname(path))) return false;
-      const current = stat(path);
+      const current = this._outputStat(path);
       if (!current?.isDirectory()) return false;
       if (live[path] !== false && !liveAlias(path, current)) return false;
       directories.set(path, true);
@@ -1112,16 +1121,17 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
       if (Object.hasOwn(live, path)) continue;
       if (files.pathIsAbsolute(path) || path.split("/").some(part => !part || part === "." || part === "..")) continue;
       if (!isLiveDirectory(files.pathDirname(path))) continue;
-      const old = stat(path);
+      const old = this._outputStat(path);
       if (!old) continue; // Reserved but never written, or already removed.
       if (liveAlias(path, old)) continue;
 
+      const output = files.pathJoin(this.buildPath, path);
       if (old.isDirectory()) {
         if (!this.previousUsedAsFile[path]) {
-          await fs.promises.rm(absolute(path), { recursive: true });
+          await fs.promises.rm(files.convertToOSPath(output), { recursive: true });
         }
       } else {
-        files.unlink(files.pathJoin(this.buildPath, path));
+        files.unlink(output);
       }
     }
   }

@@ -16,7 +16,11 @@ define("builder - in-place cleanup keeps reused outputs and removes stale siblin
   await first.write("Chunks/old.js", { data });
   // Reserving a path does not guarantee a file was ever created.
   first.reserve("unused");
+  first.reserve("reserved");
   await first.complete();
+  // An unexpected directory at a reserved file path is not a stale tree.
+  files.mkdir_p(files.pathJoin(outputPath, "reserved"));
+  files.writeFile(files.pathJoin(outputPath, "reserved/untracked"), "other");
 
   const next = new Builder({ outputPath, previousBuilder: first, forceInPlaceBuild: true });
   await next.init();
@@ -28,6 +32,7 @@ define("builder - in-place cleanup keeps reused outputs and removes stale siblin
   const read = path => files.readFile(files.pathJoin(outputPath, path), "utf8");
   assert.equal(read("app/keep.js"), "keep");
   assert.equal(read("app/rename.js"), "new");
+  assert.equal(read("reserved/untracked"), "other");
   assert.ok(!files.exists(files.pathJoin(outputPath, "app/removed")));
   assert.ok(!files.exists(files.pathJoin(outputPath, "app/keep.js.map")));
   assert.equal(files.readdir(files.pathJoin(outputPath, "app")).length, 2);
@@ -90,4 +95,45 @@ if (process.platform !== "win32") define("builder - cleanup never follows a repl
   assert.ok(files.lstat(files.pathJoin(outputPath, "modules")).isDirectory());
   assert.equal(files.readFile(files.pathJoin(outputPath, "modules/index.js"), "utf8"), "new");
   assert.equal(files.readFile(files.pathJoin(src, "index.js"), "utf8"), "source");
+});
+
+if (process.platform !== "win32") define("builder - directory copies replace old file links without writing through them", async () => {
+  const root = files.mkdtemp("builder-copy-link-");
+  const outputPath = files.pathJoin(root, "out");
+  const from = files.pathJoin(root, "from");
+  const target = files.pathJoin(root, "workspace.js");
+  files.writeFile(target, "source");
+  files.mkdir_p(from);
+  files.writeFile(files.pathJoin(from, "index.js"), "copy");
+  const first = new Builder({ outputPath });
+  await first.init();
+  await first.write("app/index.js", { symlink: target });
+  await first.complete();
+
+  const next = new Builder({ outputPath, previousBuilder: first, forceInPlaceBuild: true });
+  await next.init();
+  await next.copyDirectory({ from, to: "app" });
+  await next.complete();
+  assert.equal(files.readFile(target, "utf8"), "source");
+  assert.ok(files.lstat(files.pathJoin(outputPath, "app/index.js")).isFile());
+  assert.equal(files.readFile(files.pathJoin(outputPath, "app/index.js"), "utf8"), "copy");
+});
+
+if (process.platform !== "win32") define("builder - case-renamed package directories detach previous links", async () => {
+  const root = files.mkdtemp("builder-link-case-");
+  const outputPath = files.pathJoin(root, "out");
+  const from = files.pathJoin(root, "workspace");
+  files.mkdir_p(from);
+  const first = new Builder({ outputPath });
+  await first.init();
+  await first.copyDirectory({ from, to: "Package", symlink: true });
+  await first.complete();
+
+  const next = new Builder({ outputPath, previousBuilder: first, forceInPlaceBuild: true });
+  await next.init();
+  await next.write("package/new.js", { data: Buffer.from("new") });
+  await next.complete();
+  assert.deepEqual(files.readdir(from), []);
+  assert.ok(files.lstat(files.pathJoin(outputPath, "package")).isDirectory());
+  assert.equal(files.readFile(files.pathJoin(outputPath, "package/new.js"), "utf8"), "new");
 });
