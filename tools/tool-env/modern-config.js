@@ -1,4 +1,4 @@
-// Shared by bootstrap (before the Babel/Reify hooks), CLI and project reloads.
+// Shared by bootstrap (before Babel registration), CLI and project reloads.
 // Keep this module CommonJS and independent of the tool filesystem wrappers.
 const DEFAULT_MODERN = {
   transpiler: true,
