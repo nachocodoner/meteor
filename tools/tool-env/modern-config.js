@@ -8,6 +8,7 @@ const DEFAULT_MODERN = {
   cordova: true,
   fastDependencyCopy: true,
   toolRuntimeCache: true,
+  externalServerMaps: true,
 };
 
 // Keep the direct API's default (false) distinct from the project default.

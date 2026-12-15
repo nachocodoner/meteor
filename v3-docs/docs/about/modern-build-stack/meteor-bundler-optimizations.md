@@ -13,6 +13,7 @@ The Meteor bundler is made up of key components that enhance your experience in 
 - [**Watcher**](#watcher): Meteor now uses [`@parcel/watcher`](https://github.com/parcel-bundler/watcher) for a faster, more stable watch experience via native recursive file watching across all OS.
 - [**Production dependency copying**](#production-dependency-copying): Avoid retaining rebuild state for a fresh server bundle.
 - [**Tool runtime cache**](#tool-runtime-cache): Skip repeated Reify checks for unchanged tool code.
+- [**External server maps**](#external-server-maps): Avoid embedding a second copy of each server source map.
 - [**.meteorignore**](#meteorignore): Exclude files and directories from the bundler to reduce build and watch overhead.
 
 ## Quick start
@@ -66,6 +67,12 @@ This setting follows the same defaults as `fastDependencyCopy`. You can disable 
 ```
 
 Restart the CLI after changing this setting. The existing `METEOR_TOOL_ENABLE_REIFY_RUNTIME_CACHE` environment variable takes precedence over `METEOR_MODERN` and `package.json` for this cache. Set it to `false` to disable the cache for one command. `METEOR_REIFY_CACHE_DIR` controls the separate server runtime cache.
+
+## External server maps
+
+When Meteor writes a mapped server script, it points the debugger at the `.map` file next to the script. Keep the `.map` files with the server when deploying. Server stack traces continue to use the maps listed in `programs/server/program.json`. Client scripts and build plugins use their existing formats.
+
+This is enabled by default for development and production. If your debugger needs inline maps or the previous `sourceURL` names, set `meteor.modern.externalServerMaps` to `false` in `package.json` and rebuild.
 
 ## Requirements
 

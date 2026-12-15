@@ -170,7 +170,6 @@ var release = require('../packaging/release.js');
 import { loadIsopackage } from '../tool-env/isopackets.js';
 import { CORDOVA_PLATFORM_VERSIONS } from '../cordova';
 import { gzipSync } from "zlib";
-import { pathToFileURL } from "url";
 import { PackageRegistry } from "../../packages/core-runtime/package-registry.js";
 import { optimisticLStatOrNull } from '../fs/optimistic';
 
@@ -2447,6 +2446,7 @@ class JsImage {
   async write(builder, {
     buildMode,
     fastDependencyCopy = false,
+    externalServerMaps = false,
     // falsy or 'symlink', documented on exports.bundle
     includeNodeModules,
   } = {}) {
@@ -2543,14 +2543,20 @@ class JsImage {
             { data: sourceMapBuffer }
         );
 
-        const sourceMappingURL =
-            encodeURIComponent(files.pathBasename(loadItem.sourceMap));
+        // Server boot runs mapped scripts with their absolute filename. A
+        // synthetic sourceURL would resolve relative URLs against meteor://
+        // instead. Plugin images still need the original inline mapping.
+        const sourceMappingURL = externalServerMaps
+          ? encodeURIComponent(files.pathBasename(loadItem.sourceMap))
+          : "data:application/json;charset=utf8;base64," +
+            sourceMapBuffer.toString("base64");
 
         // Remove any existing sourceMappingURL line. (eg, if roundtripping
         // through JsImage.readFromDisk, don't end up with two!)
         sourceBuffer = addSourceMappingURL(
             item.source,
             sourceMappingURL,
+            externalServerMaps ? undefined : item.targetPath,
         );
 
         if (item.sourceMapRoot) {
@@ -2745,16 +2751,9 @@ class JsImage {
       if (item.sourceMap) {
         // XXX this is the same code as isopack.initFromPath
         rejectBadPath(item.sourceMap);
-        const sourceMapPath = files.pathResolve(dir, item.sourceMap);
         loadItem.sourceMap = JSON.parse(files.readFile(
-            sourceMapPath, 'utf8'));
+            files.pathJoin(dir, item.sourceMap), 'utf8'));
         loadItem.sourceMapRoot = item.sourceMapRoot;
-
-        loadItem.source = addSourceMappingURL(
-            loadItem.source,
-            pathToFileURL(files.convertToOSPath(sourceMapPath)).href,
-            item.path,
-        ).toString('utf8');
       }
 
       if (!_.isEmpty(item.assets)) {
@@ -2858,6 +2857,7 @@ class ServerTarget extends JsImageTarget {
     const { hasNpmRebuilds } = await jsImage.write(builder, {
       buildMode,
       includeNodeModules,
+      externalServerMaps: !!getMeteorConfig()?.modern?.externalServerMaps,
       fastDependencyCopy: global.currentCommand?.name === 'build' &&
         buildMode === 'production' && !includeNodeModules &&
         !!getMeteorConfig()?.modern?.fastDependencyCopy,

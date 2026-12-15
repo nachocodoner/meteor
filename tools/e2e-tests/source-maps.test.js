@@ -146,10 +146,17 @@ describe('Regressions / Source Maps /', () => {
     }
   }, 600000);
 
-  test.each(['Meteor', 'Rspack'])(
+  test.each(['Meteor', 'Meteor with external maps', 'Rspack'])(
     'maps %s server breakpoints, stepping and stack traces to original TypeScript',
     async (bundler) => {
       if (bundler === 'Rspack') await enableRspack();
+      const external = bundler === 'Meteor with external maps';
+      if (external) {
+        const filename = path.join(appDir, 'package.json');
+        const pkg = await fs.readJson(filename);
+        pkg.meteor.modern = { transpiler: false };
+        await fs.writeJson(filename, pkg);
+      }
       await startApp([`--inspect=${INSPECTOR_PORT}`]);
       const inspector = await connectInspector(
         await getInspectorWebSocketUrl(INSPECTOR_PORT),
@@ -160,7 +167,7 @@ describe('Regressions / Source Maps /', () => {
           path.join(fixture, 'server/probe.ts'),
           'utf8',
         );
-        await checkDebugging(
+        const { script } = await checkDebugging(
           inspector,
           null,
           'sourceMapProbe',
@@ -169,11 +176,17 @@ describe('Regressions / Source Maps /', () => {
           {
             // Babel records the multiply instruction at the end of its left
             // operand; SWC records the beginning. Keep both expectations exact.
-            stepToken: bundler === 'Meteor' ? ' * 2' : 'adjusted *',
+            stepToken: bundler === 'Rspack' ? 'adjusted *' : ' * 2',
             // Meteor installs source-map-support; test its mapped stack below.
             checkException: false,
           },
         );
+        if (external) {
+          expect(script.url).toMatch(/^file:/);
+          expect(script.sourceMapURL).toMatch(/^[^/]+\.map$/);
+        } else if (bundler === 'Meteor') {
+          expect(script.sourceMapURL).toMatch(/^data:/);
+        }
         const response = await fetch(
           `http://localhost:${PORT}/source-map-probe`,
         );
