@@ -776,9 +776,16 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
           return cachedExternalPath = isExternal && real;
         };
 
-        let fileStatus = oneShot
-          ? files.lstat(thisAbsFrom, { throwIfNoEntry: false })
-          : optimisticLStatOrNull(thisAbsFrom);
+        let fileStatus;
+        if (oneShot) {
+          try {
+            fileStatus = files.lstat(thisAbsFrom, { throwIfNoEntry: false });
+          } catch {
+            fileStatus = optimisticLStatOrNull(thisAbsFrom);
+          }
+        } else {
+          fileStatus = optimisticLStatOrNull(thisAbsFrom);
+        }
         let dereferencedExternalPath = false;
 
         if (! symlink &&
@@ -889,29 +896,30 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
         // A one-shot server build won't reuse hashes or cached file buffers.
         // Keep the normal walk above for filtering, links and workspace paths.
         if (oneShot && fileStatus.isFile() && !(thisRelTo in this.usedAsFile)) {
-          // A filter or concurrent npm operation may have removed the entry
-          // or replaced it with a directory since the first lstat.
-          const stat = files.statOrNull(thisAbsFrom);
-          if (!stat?.isFile()) continue;
-          let content;
+          let stat, content;
           try {
+            // A filter or concurrent npm operation may have replaced the entry.
+            stat = files.statOrNull(thisAbsFrom);
+            if (!stat?.isFile()) continue;
             content = files.readFile(thisAbsFrom);
           } catch (e) {
             if (e.code === "ENOENT") continue;
-            throw e;
+            // No destination was touched. Fall through to the normal reader.
           }
 
-          try {
-            files.writeFile(files.pathResolve(this.buildPath, thisRelTo), content, {
-              flag: "wx",
-              mode: (stat.mode & 0o100) ? 0o777 : 0o666,
-            });
-            this.usedAsFile[thisRelTo] = true;
-            continue;
-          } catch (e) {
-            // Case-insensitive aliases can collide even for distinct paths.
-            // Let the normal copy below handle the existing destination.
-            if (e.code !== "EEXIST") throw e;
+          if (content !== undefined) {
+            try {
+              files.writeFile(files.pathResolve(this.buildPath, thisRelTo), content, {
+                flag: "wx",
+                mode: (stat.mode & 0o100) ? 0o777 : 0o666,
+              });
+              this.usedAsFile[thisRelTo] = true;
+              continue;
+            } catch (e) {
+              // Aliases and filesystems without exclusive creation can use
+              // the normal writer. Never retry a potentially partial write.
+              if (e.code !== "EEXIST" && e.syscall !== "open") throw e;
+            }
           }
         }
 

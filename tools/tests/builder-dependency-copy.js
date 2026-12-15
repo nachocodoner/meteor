@@ -6,24 +6,21 @@ import { MeteorConfig } from "../project-context";
 import { getMeteorConfig, initMeteorConfig, setMeteorConfig } from "../tool-env/meteor-config";
 import { define } from "../tool-testing/selftest";
 
-define("builder - fast dependency copy requires an explicit opt-in", async () => {
+define("builder - fast dependency copy follows modern defaults and overrides", async () => {
   const saved = getMeteorConfig();
   const override = process.env.METEOR_MODERN;
-  const enabled = { fastDependencyCopy: true, watcher: false };
+  const disabled = { fastDependencyCopy: false };
   try {
     for (const [modern, env, expected] of [
-      [undefined, undefined, false],
-      [true, undefined, false],
+      [undefined, undefined, true],
+      [true, undefined, true],
       [false, undefined, false],
-      [{}, undefined, false],
-      [{ watcher: false }, undefined, false],
-      [{ fastDependencyCopy: false }, undefined, false],
-      [{ fastDependencyCopy: "true" }, undefined, false],
-      [{ fastDependencyCopy: {} }, undefined, false],
-      [enabled, undefined, true],
-      [enabled, true, false],
-      [enabled, false, false],
-      [true, enabled, true],
+      [{}, undefined, true],
+      [{ watcher: false }, undefined, true],
+      [disabled, undefined, false],
+      [disabled, true, true],
+      [true, false, false],
+      [true, disabled, false],
     ]) {
       const appDirectory = files.mkdtemp("copy-config-");
       files.writeFile(files.pathJoin(appDirectory, "package.json"),
@@ -32,9 +29,9 @@ define("builder - fast dependency copy requires an explicit opt-in", async () =>
       else process.env.METEOR_MODERN = JSON.stringify(env);
 
       const initial = initMeteorConfig(appDirectory).modern;
-      assert.equal(initial.fastDependencyCopy, expected ? true : undefined,
+      assert.equal(initial.fastDependencyCopy, expected,
         JSON.stringify({ modern, env }));
-      if (expected) assert.equal(initial.watcher, false);
+      if (modern === disabled && env === undefined) assert.equal(initial.watcher, true);
       setMeteorConfig(saved);
       new MeteorConfig({ appDirectory }).get("modern");
       assert.deepEqual(getMeteorConfig().modern, initial);
@@ -44,6 +41,33 @@ define("builder - fast dependency copy requires an explicit opt-in", async () =>
     if (override === undefined) delete process.env.METEOR_MODERN;
     else process.env.METEOR_MODERN = override;
   }
+});
+
+define("builder - unsupported exclusive creation uses the normal copy", async () => {
+  const root = files.mkdtemp("copy-fallback-");
+  const from = files.pathJoin(root, "node_modules");
+  const outputPath = files.pathJoin(root, "bundle");
+  files.mkdir_p(from);
+  files.writeFile(files.pathJoin(from, "data"), "original");
+  const builder = new Builder({ outputPath });
+  await builder.init();
+  const write = files.writeFile;
+  let attempted = false;
+  try {
+    files.writeFile = (name, data, options) => {
+      if (options?.flag === "wx") {
+        attempted = true;
+        throw Object.assign(new Error("unsupported"), { code: "ENOTSUP", syscall: "open" });
+      }
+      return write(name, data, options);
+    };
+    await builder.copyNodeModulesDirectory({ from, to: "node_modules", fastDependencyCopy: true });
+  } finally {
+    files.writeFile = write;
+  }
+  await builder.complete();
+  assert.ok(attempted);
+  assert.equal(files.readFile(files.pathJoin(outputPath, "node_modules/data"), "utf8"), "original");
 });
 
 define("builder - fresh dependency copies preserve files and support later rebuilds", async () => {

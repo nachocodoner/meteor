@@ -14,6 +14,7 @@ export let meteorConfig;
  * @property {boolean} webArchOnly - Whether to use modern features only for web architecture.
  * @property {boolean} watcher - Whether to use the modern watcher.
  * @property {boolean} cordova - Whether to use modern bundle for Cordova.
+ * @property {boolean} fastDependencyCopy - Skip rebuild bookkeeping for fresh production server copies.
  */
 const DEFAULT_MODERN = {
   transpiler: true,
@@ -21,6 +22,7 @@ const DEFAULT_MODERN = {
   webArchOnly: true,
   watcher: true,
   cordova: true,
+  fastDependencyCopy: true,
 };
 
 /**
@@ -29,25 +31,18 @@ const DEFAULT_MODERN = {
  *                             If false, disables all modern features. If an object, merges with defaults.
  * @returns {Object} - The normalized modern configuration object.
  */
-export const normalizeModernConfig = (r = false) => {
-  const modern = Object.fromEntries(
-    Object.entries(DEFAULT_MODERN).map(([k, def]) => [
-      k,
-      r === true
-        ? def
-        : r === false || r?.[k] === false
-          ? false
-          : typeof r?.[k] === 'object'
-            ? { ...r[k] }
-            : def,
-    ]),
-  );
-  // Experimental options require an explicit opt-in, even with modern: true.
-  if (r?.fastDependencyCopy === true) {
-    modern.fastDependencyCopy = true;
-  }
-  return modern;
-};
+export const normalizeModernConfig = (r = false) => Object.fromEntries(
+  Object.entries(DEFAULT_MODERN).map(([k, def]) => [
+    k,
+    r === true
+      ? def
+      : r === false || r?.[k] === false
+        ? false
+        : typeof r?.[k] === 'object'
+          ? { ...r[k] }
+          : def,
+  ]),
+);
 
 /**
  * Initializes the Meteor configuration based on the application directory.

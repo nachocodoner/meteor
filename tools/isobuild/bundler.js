@@ -2854,7 +2854,7 @@ class ServerTarget extends JsImageTarget {
       includeNodeModules,
       fastDependencyCopy: global.currentCommand?.name === 'build' &&
         buildMode === 'production' && !includeNodeModules &&
-        getMeteorConfig()?.modern?.fastDependencyCopy === true,
+        !!getMeteorConfig()?.modern?.fastDependencyCopy,
     });
 
     // Write package.json and npm-shrinkwrap.json for the dependencies of
