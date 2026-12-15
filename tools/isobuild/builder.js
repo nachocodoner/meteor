@@ -1,4 +1,5 @@
 import assert from "assert";
+import fs from "fs";
 import {WatchSet, readAndWatchFile, sha1} from '../fs/watch';
 import files, {
   symlinkWithOverwrite, realpath, rm_recursive_deferred,
@@ -1079,37 +1080,8 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
       this.writtenHashes[pending.to] = optimisticHashOrNull(pending.from);
     }
 
-    if (this.previousUsedAsFile) {
-      // delete files and folders left-over from previous runs and not
-      // re-used in this run
-      const removed = {};
-      const paths = Object.keys(this.previousUsedAsFile);
-      for (const path of paths) {
-        // if the same path was re-used, leave it
-        if (this.usedAsFile.hasOwnProperty(path)) { return; }
-
-        // otherwise, remove it as it is no longer needed
-
-        // skip if already deleted
-        if (removed.hasOwnProperty(path)) { return; }
-
-        const absPath = files.pathJoin(this.buildPath, path);
-        if (this.previousUsedAsFile[path]) {
-          // file
-          files.unlink(absPath);
-          removed[path] = true;
-        } else {
-          // directory
-          await files.rm_recursive_deferred(absPath);
-
-          // mark all sub-paths as removed, too
-          paths.forEach((anotherPath) => {
-            if (anotherPath.startsWith(path + '/')) {
-              removed[anotherPath] = true;
-            }
-          });
-        }
-      }
+    if (!this.resetBuildPath) {
+      await this._removeStaleOutputs();
     }
 
     // XXX Alternatively, we could just keep buildPath around, and make
@@ -1118,6 +1090,48 @@ Previous builder: ${previousBuilder.outputPath}, this builder: ${outputPath}`
     // be checked in to version control, but here we could get away with it.
     if (this.buildPath !== this.outputPath) {
       await files.renameDirAlmostAtomically(this.buildPath, this.outputPath);
+    }
+  }
+
+  async _removeStaleOutputs() {
+    const live = this.usedAsFile;
+    const absolute = path => files.convertToOSPath(files.pathJoin(this.buildPath, path));
+    const stat = path => fs.lstatSync(absolute(path), { throwIfNoEntry: false });
+    const directories = new Set([".", ""]);
+    const isLiveDirectory = path => {
+      if (directories.has(path)) return true;
+      // Only remove the topmost stale path. In particular a directory
+      // replaced by a workspace symlink must never be traversed.
+      if (live[path] !== false || !isLiveDirectory(files.pathDirname(path)) ||
+          !stat(path)?.isDirectory()) return false;
+      directories.add(path);
+      return true;
+    };
+
+    let aliases;
+    const fold = path => path.normalize("NFD").toLowerCase();
+    for (const path of Object.keys(this.previousUsedAsFile)) {
+      if (Object.hasOwn(live, path)) continue;
+      if (files.pathIsAbsolute(path) || path.split("/").includes("..")) continue;
+      if (!isLiveDirectory(files.pathDirname(path))) continue;
+      const old = stat(path);
+      if (!old) continue; // Reserved but never written, or already removed.
+
+      // A case-only rename can leave both spellings pointing at the new
+      // output. On case-sensitive filesystems remove the distinct old file.
+      if (!aliases) {
+        aliases = new Map(Object.keys(live).map(name => [fold(name), name]));
+      }
+      const alias = aliases.get(fold(path));
+      if (alias && stat(alias)?.ino === old.ino) continue;
+
+      if (old.isDirectory()) {
+        if (!this.previousUsedAsFile[path]) {
+          await fs.promises.rm(absolute(path), { recursive: true });
+        }
+      } else {
+        files.unlink(files.pathJoin(this.buildPath, path));
+      }
     }
   }
 
