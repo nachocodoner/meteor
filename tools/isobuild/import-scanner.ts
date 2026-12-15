@@ -728,16 +728,17 @@ export default class ImportScanner {
     checkProperty("bare");
 
     async function getChunk(file: File) {
-      if (file.sourceMap) {
-        const consumer = await new SourceMapConsumer(file.sourceMap);
-        const node = SourceNode.fromStringWithSourceMap(
+      // OutputResource getters can return a Promise even for an absent map.
+      const sourceMap = await file.sourceMap;
+      if (!sourceMap) return scanner.getDataString(file);
+      const consumer = await new SourceMapConsumer(sourceMap);
+      try {
+        return SourceNode.fromStringWithSourceMap(
           await scanner.getDataString(file),
           consumer
         );
+      } finally {
         consumer.destroy();
-        return node;
-      } else {
-        return await scanner.getDataString(file);
       }
     }
 
@@ -754,14 +755,17 @@ export default class ImportScanner {
 
     oldFile.dataString = combinedDataString;
     oldFile.data = Buffer.from(oldFile.dataString, "utf8");
-    oldFile.hash = sha1(await oldFile.data);
-
     alignImportedStatuses(oldFile, newFile);
 
     oldFile.sourceMap = combinedSourceMap.toJSON();
     if (! oldFile.sourceMap!.mappings) {
       oldFile.sourceMap = void 0;
     }
+    // The linker also caches the mapping. A plugin can change just that
+    // input while producing exactly the same concatenated JavaScript.
+    oldFile.hash = oldFile.sourceMap
+      ? sha1(sha1(oldFile.data), JSON.stringify(oldFile.sourceMap))
+      : sha1(oldFile.data);
   }
 
   async scanImports() {
