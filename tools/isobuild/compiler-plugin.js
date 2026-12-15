@@ -160,6 +160,16 @@ export class CompilerPluginProcessor {
       return [];
     }
 
+    if (global.currentCommand?.name === 'build' && self.buildMode === 'production' &&
+        archinfo.matches(self.arch, 'os') && self.unibuilds.some(u => !u.pkg.name)) {
+      const { getMeteorConfig } = require('../tool-env/meteor-config');
+      const pilot = getMeteorConfig()?.modern?.rspackPackages;
+      if (pilot) {
+        const { tryRspackPackage } = require('./rspack-package-pilot');
+        await tryRspackPackage(sourceBatches, pilot, self.sourceRoot);
+      }
+    }
+
     // Find out which files go with which CompilerPlugins.
     _.each(sourceBatches, function (sourceBatch) {
       _.each(sourceBatch.resourceSlots, function (resourceSlot) {

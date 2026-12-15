@@ -15,7 +15,7 @@ const DEFAULT_MODERN = {
 };
 
 // Keep the direct API's default (false) distinct from the project default.
-const normalizeModernConfig = (r = false) => Object.fromEntries(
+const normalizeDefaults = (r = false) => Object.fromEntries(
   Object.entries(DEFAULT_MODERN).map(([k, def]) => [
     k,
     r === true
@@ -27,6 +27,17 @@ const normalizeModernConfig = (r = false) => Object.fromEntries(
           : def,
   ]),
 );
+
+function normalizeModernConfig(r = false) {
+  const config = normalizeDefaults(r);
+  const pilot = r?.rspackPackages;
+  if ((pilot?.mode === 'shadow' || pilot?.mode === 'auto') &&
+      Array.isArray(pilot.include) && pilot.include.length &&
+      pilot.include.every(name => typeof name === 'string' && name.length)) {
+    config.rspackPackages = { mode: pilot.mode, include: [...new Set(pilot.include)] };
+  }
+  return config;
+}
 
 function resolveModernConfig(configured) {
   const raw = process.env.METEOR_MODERN;
