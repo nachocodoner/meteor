@@ -3,6 +3,48 @@ import files from "../fs/files";
 import Builder from "../isobuild/builder";
 import { define } from "../tool-testing/selftest";
 
+define("tool runtime - only retry syntax errors from the parser", () => {
+  // The runtime installs process-wide Node hooks. Test a real require in
+  // isolation, including the side effect that a failed compile must prevent.
+  const cwd = files.convertToOSPath(files.mkdtemp("runtime-parser-"));
+  execFileSync(process.execPath, ["-e", `
+    const assert = require("node:assert/strict");
+    const req = require("node:module").createRequire(process.argv[1]);
+    const compiler = req("@meteorjs/reify/lib/compiler");
+    const acorn = req("@meteorjs/reify/lib/parsers/acorn");
+    const io = Object.assign(new Error("parser read failed"), { code: "EIO" });
+    const transform = new SyntaxError("transform failed");
+    const sourceFile = "export const value = ++globalThis.runs;";
+    require("node:fs").writeFileSync("entry.js", sourceFile);
+    let failure, attempts;
+    const compile = compiler.compile;
+    compiler.compile = (source, options) => {
+      if (source === sourceFile && ++attempts === 1 && failure === transform) throw transform;
+      return compile(source, options);
+    };
+    const parse = acorn.parse;
+    acorn.parse = source => {
+      if (source !== sourceFile) return parse(source);
+      if (failure === io) throw io;
+      throw new SyntaxError("unsupported syntax");
+    };
+    require(process.argv[1])();
+    globalThis.runs = 0;
+    for (failure of [io, transform, null]) {
+      attempts = 0;
+      if (failure) {
+        assert.throws(() => require("./entry"), e => e === failure);
+        assert.equal(globalThis.runs, 0);
+      } else {
+        assert.equal(require("./entry").value, 1);
+      }
+      assert.equal(attempts, 1);
+    }
+  `, require.resolve("../static-assets/server/runtime.js")], {
+    cwd, env: { ...process.env, NODE_OPTIONS: "" },
+  });
+});
+
 define("tool runtime cache - packaged bootstrap can load modern options", async () => {
   // The published tool transpiles even the files loaded before install-babel.
   // Exercise that output in a fresh process with no module.link installed yet.

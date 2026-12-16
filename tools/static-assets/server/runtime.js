@@ -51,34 +51,25 @@ module.exports = function enable ({ cachePath, createLoader = true, wrapCompiler
   const reifyBabelParse = require("@meteorjs/reify/lib/parsers/babel").parse;
   const reifyCompile = require("@meteorjs/reify/lib/compiler").compile;
 
-  function compileContent (content) {
-    let identical = true;
-
-    let result;
+  function parseForReify (source) {
     try {
-      result = reifyCompile(content, {
-        parse: reifyAcornParse,
-        generateLetDeclarations: false,
-        ast: false,
-      });
-      if (!result.identical) {
-        identical = false;
-        content = result.code;
-      }
-    } catch (acornError) {
-      // Fallback: Babel
-      result = reifyCompile(content, {
-        parse: reifyBabelParse,
-        generateLetDeclarations: false,
-        ast: false,
-      });
-      if (!result.identical) {
-        identical = false;
-        content = result.code;
-      }
+      return reifyAcornParse(source);
+    } catch (error) {
+      // Only unsupported syntax warrants a second parser. A failed
+      // transformation must not produce an executable or cached module.
+      if (!(error instanceof SyntaxError)) throw error;
+      return reifyBabelParse(source);
     }
+  }
 
-    return { content, identical };
+  function compileContent (content) {
+    const { code, identical } = reifyCompile(content, {
+      parse: parseForReify,
+      generateLetDeclarations: false,
+      ast: false,
+    });
+    // Keep the original text (including a possible hashbang) on a no-op.
+    return { content: identical ? content : code, identical };
   }
 
   // The tool can cache unchanged inputs without replacing Node's file loader.
