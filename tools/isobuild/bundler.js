@@ -1168,7 +1168,9 @@ class Target {
       }
     });
 
-    return processor.runCompilerPlugins();
+    const batches = await processor.runCompilerPlugins({ serverFormat: this.serverFormat });
+    this.serverOutput = processor.serverOutput;
+    return batches;
   }
 
   // Process all of the sorted unibuilds (which includes running the JavaScript
@@ -1179,7 +1181,7 @@ class Target {
     const isWeb = archinfo.matches(this.arch, 'web');
     const isOs = archinfo.matches(this.arch, 'os');
 
-    const jsOutputFilesMap = await compilerPluginModule.PackageSourceBatch
+    const jsOutputFilesMap = this.serverOutput?.entries || await compilerPluginModule.PackageSourceBatch
       .computeJsOutputFilesMap(sourceBatches);
 
     sourceBatches.forEach(batch => {
@@ -1340,6 +1342,9 @@ class Target {
             }
 
             _.each(unibuild.nodeModulesDirectories, nmd => {
+              // Only Reify and the legacy Babel helpers live in this
+              // package's node_modules in the reviewed server graph.
+              if (this.serverOutput && name === 'modules') return;
               addNodeModulesDirToObject(nmd, this.nodeModulesDirectories);
               addNodeModulesDirToObject(nmd, f.nodeModulesDirectories);
             });
@@ -2838,6 +2843,7 @@ class ServerTarget extends JsImageTarget {
     this.clientArchs = options.clientArchs;
     this.releaseName = options.releaseName;
     this.appIdentifier = options.appIdentifier;
+    this.serverFormat = options.serverFormat;
 
     if (! archinfo.matches(this.arch, "os")) {
       throw new Error("ServerTarget targeting something that isn't a server?");
@@ -2868,6 +2874,7 @@ class ServerTarget extends JsImageTarget {
     });
 
     var jsImage = self.toJsImage();
+    if (self.serverOutput && format !== 'esm') throw new Error('Expected the ESM server writer');
     if (format === 'esm') {
       // These are still linked Meteor scripts, not strict ES modules. Export
       // the same kind of factory boot.js would compile at runtime. Each import
@@ -2900,7 +2907,7 @@ class ServerTarget extends JsImageTarget {
 
     // Write package.json and npm-shrinkwrap.json for the dependencies of
     // boot.js.
-    const serverPkgJson = JSON.parse(files.readFile(
+    const serverPkgJson = JSON.parse(self.serverOutput?.manifest || files.readFile(
       files.pathJoin(files.getDevBundle(), 'etc', 'package.json')
     ));
 
@@ -2915,6 +2922,7 @@ class ServerTarget extends JsImageTarget {
         require("@mapbox/node-pre-gyp/package.json").version;
     }
 
+    if (self.serverOutput) delete serverPkgJson.dependencies['@meteorjs/reify'];
     await builder.write('package.json', {
       data: Buffer.from(
         JSON.stringify(serverPkgJson, null, 2) + "\n",
@@ -2922,9 +2930,16 @@ class ServerTarget extends JsImageTarget {
       )
     });
 
-    await builder.write('npm-shrinkwrap.json', {
-      file: files.pathJoin(files.getDevBundle(), 'etc', 'npm-shrinkwrap.json')
-    });
+    if (self.serverOutput) {
+      const lock = JSON.parse(self.serverOutput.lock);
+      delete lock.packages[''].dependencies['@meteorjs/reify'];
+      delete lock.packages['node_modules/@meteorjs/reify'];
+      await builder.writeJson('npm-shrinkwrap.json', lock);
+    } else {
+      await builder.write('npm-shrinkwrap.json', {
+        file: files.pathJoin(files.getDevBundle(), 'etc', 'npm-shrinkwrap.json')
+      });
+    }
 
     // This is a hack to make 'meteor run' faster (so you don't have to run 'npm
     // install' using the above package.json and npm-shrinkwrap.json on every
@@ -3501,6 +3516,7 @@ async function bundle({
     var makeServerTarget = Profile(
       "bundler.bundle..makeServerTarget", async function (app, clientArchs) {
       const server = new ServerTarget({
+        serverFormat: buildOptions.format,
         bundlerCacheDir,
         packageMap: projectContext.packageMap,
         isopackCache: projectContext.isopackCache,

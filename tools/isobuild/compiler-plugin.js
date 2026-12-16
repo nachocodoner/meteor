@@ -130,7 +130,7 @@ export class CompilerPluginProcessor {
     }
   }
 
-  async runCompilerPlugins() {
+  async runCompilerPlugins({ serverFormat } = {}) {
     const self = this;
     buildmessage.assertInJob();
 
@@ -163,8 +163,15 @@ export class CompilerPluginProcessor {
     if (global.currentCommand?.name === 'build' && self.buildMode === 'production' &&
         archinfo.matches(self.arch, 'os') && self.unibuilds.some(u => !u.pkg.name)) {
       const { getMeteorConfig } = require('../tool-env/meteor-config');
-      const { rspackPackages, rspackServerEntry } = getMeteorConfig()?.modern || {};
-      if (rspackPackages || rspackServerEntry) {
+      const { rspackPackages, rspackServerEntry, rspackServerTarget } =
+        getMeteorConfig()?.modern || {};
+      // The complete target and the mixed-package experiments are mutually
+      // exclusive. On a veto, run the ordinary plugins exactly once.
+      if (rspackServerTarget && serverFormat === 'esm') {
+        const { tryServerTarget } = require('./rspack-server-target');
+        self.serverOutput = tryServerTarget(sourceBatches, self, rspackServerTarget, InputFile);
+        if (self.serverOutput) return sourceBatches;
+      } else if (rspackPackages || rspackServerEntry) {
         const { tryRspackPackages, tryRspackServerEntry } = require('./rspack-package-pilot');
         if (rspackPackages) await tryRspackPackages(sourceBatches, rspackPackages, self);
         if (rspackServerEntry) tryRspackServerEntry(sourceBatches, rspackServerEntry);
@@ -1745,7 +1752,11 @@ export class PackageSourceBatch {
       resources.push(...slot.outputResources);
     });
 
-    resources.push(...await this._linkJS(jsResources, onCacheKey));
+    if (this.processor.serverOutput) {
+      resources.push(...jsResources);
+    } else {
+      resources.push(...await this._linkJS(jsResources, onCacheKey));
+    }
 
     return resources;
   }
