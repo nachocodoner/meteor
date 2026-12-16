@@ -19,9 +19,16 @@ export async function compilePackageTarget(rspack, plans) {
         paths.add(`${name}/${file}`);
       }
       const [main, helper] = inputs.keys();
-      writeFileSync(join(dir, name, 'entry.js'),
-        `export * as main from './${main}';\nexport * as helper from './${helper}';\n`);
-      entry[name] = `./${name}/entry.js`;
+      if (helper) {
+        writeFileSync(join(dir, name, 'entry.js'),
+          `export * as main from './${main}';\nexport * as helper from './${helper}';\n`);
+        entry[name] = `./${name}/entry.js`;
+      } else {
+        // An eager file may use top-level await without any import/export
+        // declarations. Select the ESM parser without editing its source.
+        writeFileSync(join(dir, name, 'package.json'), '{"type":"module"}');
+        entry[name] = `./${name}/${main}`;
+      }
     }
 
     const output = join(dir, 'out');
@@ -42,7 +49,7 @@ export async function compilePackageTarget(rspack, plans) {
           options: { swcrc: false, jsc: { target: 'es2022' } },
         }] },
         // Each entry must be independently loadable by Meteor's package
-        // queue. The reviewed graphs have no shared or asynchronous imports.
+        // queue. The reviewed graphs have no shared or split chunks.
         optimization: { minimize: false, splitChunks: false, runtimeChunk: false },
       }, (err, result) => err ? reject(err) : resolve(result));
     });

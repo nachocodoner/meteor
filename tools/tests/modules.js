@@ -106,6 +106,59 @@ selftest.define('modules - test modern app', async function() {
   });
 });
 
+selftest.define('modules - wait for a compiled package main before synchronous readers', async () => {
+  const s = new Sandbox();
+  await s.init();
+  await s.createApp('myapp', 'package-tests');
+  s.cd('myapp');
+  s.write('.meteor/packages', 'meteor-base\nmodules\nwith-main-module\n');
+  const pkg = 'packages/with-main-module';
+  s.write(`${pkg}/package.js`, `
+    Package.describe({ name: 'with-main-module', version: '0.0.1' });
+    Package.onUse(api => {
+      api.use('modules', 'server');
+      api.addFiles('ordinary.js', 'server');
+      api.mainModule('with-main-module.js', 'server');
+    });
+  `);
+  // Node modules can export a thenable as data, without asking Meteor to
+  // wait. Reading its then property would change the startup contract.
+  s.write(`${pkg}/ordinary.js`, `
+    module.exports = { get then() { throw new Error('ordinary export awaited'); } };
+  `);
+  s.write(`${pkg}/with-main-module.js`, `
+    console.log('compiled main started');
+    Package['core-runtime']._awaitModule(module, new Promise((resolve, reject) => {
+      setImmediate(() => {
+        if (process.env.REJECT_MAIN) reject(new Error('compiled main failed'));
+        else resolve({ value: 42 });
+      });
+    }));
+  `);
+  s.mkdir('server');
+  s.write('server/main.js', `
+    const api = require('meteor/with-main-module');
+    if (api !== Package['with-main-module'] || api.value !== 42) {
+      throw new Error('unsettled or duplicated package');
+    }
+    console.log('synchronous reader ready');
+    process.exit(0);
+  `);
+  const success = s.run('--once');
+  success.waitSecs(90);
+  await success.match('compiled main started');
+  await success.match('synchronous reader ready');
+  await success.expectExit(0);
+
+  s.set('REJECT_MAIN', '1');
+  const failure = s.run('--once');
+  failure.waitSecs(90);
+  await failure.match('compiled main started');
+  await failure.matchErr('compiled main failed');
+  await failure.expectExit(1);
+  failure.forbidAll('synchronous reader ready');
+});
+
 selftest.define('modules - unimported lazy files', async function() {
   const s = new Sandbox();
   await s.init();
