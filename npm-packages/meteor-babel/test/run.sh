@@ -9,6 +9,8 @@ TEST_DIR=$(pwd)
 BABEL_CACHE_DIR=${TEST_DIR}/.cache
 export BABEL_CACHE_DIR
 
+node compiler-only.js
+
 runTests() {
     mocha \
         --reporter spec \
