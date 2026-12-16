@@ -82,3 +82,26 @@ test('a native plugin failure is not an unsupported syntax diagnostic', () => {
   expect(error.mock.lastCall[0]).toBe(fault);
   expect(babel).not.toHaveBeenCalled();
 });
+
+test('plain SWC output can skip loading Reify but module syntax and hashbangs still need it', () => {
+  const { run, dependencies, error } = setup({ transpiler: true, skipPlainJsReify: true });
+  const fault = new Error('compiler missing');
+  Object.defineProperty(dependencies, '@meteorjs/reify/lib/compiler', {
+    get() { throw fault; },
+  });
+  const result = run('module.exports = 42;');
+  expect(result).not.toBeNull();
+  expect(result.data).toContain('module.exports = 42');
+  expect(result.sourceMap.sources).toEqual(['packages/example/main.js']);
+  expect(error).not.toHaveBeenCalled();
+
+  for (const source of [
+    'export let value = 0;',
+    'module.exports = () => import("x");',
+    'await Promise.resolve();',
+    '#!/usr/bin/env node\nmodule.exports = 42;',
+  ]) {
+    expect(run(source)).toBeNull();
+    expect(error.mock.lastCall[0]).toBe(fault);
+  }
+});

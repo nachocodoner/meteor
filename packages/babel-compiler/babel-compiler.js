@@ -82,7 +82,7 @@ function compileWithBabel(source, babelOptions, cacheOptions) {
   });
 }
 
-function compileWithSwc(source, swcOptions = {}, { features }) {
+function compileWithSwc(source, swcOptions = {}, { features, skipPlainJsReify }) {
   return profile('SWC.compile', function () {
     const swc = getSWC();
     let transformed;
@@ -98,10 +98,12 @@ function compileWithSwc(source, swcOptions = {}, { features }) {
       throw error;
     }
 
-    let content = transformed.code;
-
-    // Preserve Meteor-specific features: reify modules, nested imports, and top-level await support.
-    const result = getReifyCompile()(content, {
+    // Check SWC's output, since it can introduce imports for helpers. Reify
+    // also strips a leading hashbang even when it finds no module syntax.
+    const plain = skipPlainJsReify === true &&
+      !transformed.code.startsWith('#!') &&
+      !/\b(?:import|export|await)\b/.test(transformed.code);
+    const result = plain ? transformed : getReifyCompile()(transformed.code, {
       parse: getReifyAcornParse(),
       generateLetDeclarations: false,
       ast: false,
@@ -119,10 +121,8 @@ function compileWithSwc(source, swcOptions = {}, { features }) {
         generateLetDeclarations: true,
       }),
     });
-    content = result.code;
-
     return {
-      code: content,
+      code: result.code,
       map: JSON.parse(transformed.map),
       sourceType: 'module',
     };
@@ -452,7 +452,8 @@ BCp.processOneFileForTarget = function (inputFile, source) {
         const isAppCode = packageName == null && !isNodeModulesCode;
         const isPackageCode = packageName != null;
 
-        const transpConfig = getMeteorConfig()?.modern?.transpiler;
+        const modern = getMeteorConfig()?.modern;
+        const transpConfig = modern?.transpiler;
         const hasModernTranspiler = transpConfig != null && transpConfig !== false;
         const shouldSkipSwc =
           !hasModernTranspiler ||
@@ -524,7 +525,7 @@ BCp.processOneFileForTarget = function (inputFile, source) {
             compilation = compileWithSwc(
               source,
               swcOptions,
-              { features },
+              { features, skipPlainJsReify: modern?.skipPlainJsReify },
             );
             // Save result in cache
             this.writeToSwcCache({ cacheKey, compilation });
