@@ -77,7 +77,7 @@ export const ISOPACKETS = {
 //
 //  - The 'Package' dictionary, if the isopacket has already been loaded
 //    into memory
-//  - A Promise for an in-flight load
+//  - A Promise for an in-flight load or a failed initialization
 //  - null, if the isopacket hasn't been loaded into memory but its on-disk
 //    instance is known to be ready
 //
@@ -110,16 +110,19 @@ export async function loadIsopackage(packageName, isopacketName = "combined") {
       // Cache the in-flight load as well as its resolved value. Concurrent
       // callers otherwise evaluate the same package bundle twice through the
       // shared reify runtime, registering EJSON's "oid" type twice.
-      const inflight = loadIsopacketFromDisk(isopacketName);
+      // A later request can retry a failed read. Once evaluation begins,
+      // retain the original rejection: a script or startup hook may already
+      // have registered types or performed other process-wide side effects.
+      const inflight = readIsopacketFromDisk(isopacketName)
+        .catch(error => {
+          loadedIsopackets[isopacketName] = null;
+          throw error;
+        })
+        .then(image => initializeIsopacket(isopacketName, image));
       loadedIsopackets[isopacketName] = inflight;
-      try {
-        const loaded = await inflight;
-        loadedIsopackets[isopacketName] = loaded;
-        return loaded;
-      } catch (error) {
-        loadedIsopackets[isopacketName] = null;
-        throw error;
-      }
+      const loaded = await inflight;
+      loadedIsopackets[isopacketName] = loaded;
+      return loaded;
     }
 
     if (_.has(ISOPACKETS, isopacketName)) {
@@ -310,10 +313,12 @@ export async function makeIsopacketBuildContext() {
 
 // Loads a built isopacket from disk. Always loads (the cache is in 'load', not
 // this function). Does not run a build process; it must already be built.
-var loadIsopacketFromDisk = async function (isopacketName) {
-  var image = await bundler.readJsImage(
+async function readIsopacketFromDisk(isopacketName) {
+  return bundler.readJsImage(
     files.pathJoin(isopacketPath(isopacketName), 'program.json'));
+}
 
+async function initializeIsopacket(isopacketName, image) {
   // An incredibly minimalist version of the environment from
   // tools/server/boot.js.  Kind of a hack.
   var env = {
@@ -349,4 +354,4 @@ var loadIsopacketFromDisk = async function (isopacketName) {
   env.__meteor_bootstrap__.startupHooks = null;
 
   return ret;
-};
+}

@@ -45,6 +45,54 @@ define("tool runtime - only retry syntax errors from the parser", () => {
   });
 });
 
+define("tool runtime - retry isopacket reads but never replay startup", () => {
+  // The self-test runner has already loaded the combined image. Use a fresh
+  // process so the first two callers have to share its actual initialization.
+  execFileSync(process.execPath, ["-e", `
+    const assert = require("node:assert/strict");
+    const req = require("node:module").createRequire(process.argv[1]);
+    req("./install-babel.js");
+    req("./meteor-config").initMeteorConfig();
+    const { ensureIsopacketsLoadable, loadIsopackage } = req("./isopackets");
+    const bundler = req("../isobuild/bundler");
+    const storage = req("../utils/fiber-helpers").makeGlobalAsyncLocalStorage();
+
+    storage.run({}, async () => {
+      await ensureIsopacketsLoadable();
+      const readError = new Error("read failed");
+      const startupError = new Error("startup failed");
+      const read = bundler.readJsImage;
+      let reads = 0, starts = 0;
+      bundler.readJsImage = async path => {
+        if (++reads === 1) throw readError;
+        const image = await read(path);
+        const load = image.load.bind(image);
+        image.load = async bindings => {
+          const packages = await load(bindings);
+          bindings.__meteor_bootstrap__.startupHooks.push(async () => {
+            starts++;
+            throw startupError;
+          });
+          return packages;
+        };
+        return image;
+      };
+
+      for (const expected of [readError, startupError, startupError]) {
+        await Promise.all(["ejson", "ddp-client"].map(name =>
+          assert.rejects(loadIsopackage(name), error => error === expected)
+        ));
+      }
+      assert.equal(reads, 2);
+      assert.equal(starts, 1);
+    }).then(() => process.exit(0), error => { throw error; });
+  `, require.resolve("../tool-env/install-babel.js")], {
+    cwd: files.convertToOSPath(files.mkdtemp("isopacket-startup-")),
+    env: { ...process.env, NODE_OPTIONS: "" },
+    timeout: 60000,
+  });
+});
+
 define("tool runtime cache - packaged bootstrap can load modern options", async () => {
   // The published tool transpiles even the files loaded before install-babel.
   // Exercise that output in a fresh process with no module.link installed yet.
