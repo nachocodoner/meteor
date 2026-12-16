@@ -380,6 +380,7 @@ Minimal top-level await fixture.
 | `meteor run` waits for macrotask top-level await before running `Meteor.startup` hooks ([#14806](https://github.com/meteor/meteor/issues/14806)) | Run |
 | `meteor test --full-app --once` waits for macrotask top-level await before running server app tests | Test once |
 | The opt-in production queue waits for the installed Rspack entry and stops on rejection without replaying it | Build / boot |
+| Native server chunks load on demand, preserve Meteor package and asset scope, and reject once at the original source location | ESM build / boot |
 | Exit-code-zero `0 passing` regression is rejected by explicit `1 passing` assertion | Test once |
 | Absolute project paths containing a `private` segment still discover eager tests ([#14688](https://github.com/meteor/meteor/issues/14688)) | Test once |
 

@@ -34,6 +34,9 @@ function normalizeModernConfig(r = false) {
       (r?.rspackServerTarget === 'shadow' || r?.rspackServerTarget === 'auto')) {
     config.rspackServerTarget = r.rspackServerTarget;
   }
+  if (config.transpiler === true && r?.rspackServerModules === true) {
+    config.rspackServerModules = true;
+  }
   if (r?.rspackServerEntry === 'shadow' || r?.rspackServerEntry === 'auto') {
     config.rspackServerEntry = r.rspackServerEntry;
   }
