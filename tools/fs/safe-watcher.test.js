@@ -119,6 +119,30 @@ test("ignores the checkout warehouse and watches checkout package sources", asyn
   expect(mockWatchFile).not.toHaveBeenCalled();
 });
 
+test("a file subscription does not hide directory membership changes", async () => {
+  const dir = "/app/config";
+  const file = `${dir}/.babelrc`;
+  // WatchSet watches the parent of a missing file. Optimistic reads can
+  // subscribe to the exact path even before it exists.
+  const parent = jest.fn();
+  const exact = jest.fn();
+  watch(dir, parent);
+  watch(file, exact);
+  await flushPromises();
+  const dispatch = mockSubscribe.mock.calls[0][1];
+  dispatch(null, [
+    { path: file, type: "create" },
+    { path: file, type: "update" },
+    { path: file, type: "delete" },
+  ]);
+  expect(exact.mock.calls).toEqual([["change"], ["change"], ["delete"]]);
+  expect(parent.mock.calls).toEqual([["change"], ["change"]]);
+
+  parent.mockClear();
+  dispatch(null, [{ path: `${dir}/other.js`, type: "create" }]);
+  expect(parent).toHaveBeenCalledTimes(1);
+});
+
 test("honors METEOR_WAREHOUSE_DIR and watches local packages", async () => {
   mockIsCheckout = true;
   process.env.METEOR_WAREHOUSE_DIR = "/custom/warehouse";

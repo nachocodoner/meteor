@@ -399,6 +399,13 @@ async function ensureWatchRoot(dirPath: string): Promise<void> {
             // In Meteor's safe-watcher API, both create/update trigger "change" events.
             const evtType = event.type === "delete" ? "delete" : "change";
             entry._fire(evtType);
+            // WatchSet tracks absent files through their parent directory.
+            // An exact subscription (e.g. optimisticHashOrNull) must not
+            // consume the only notification that the directory changed.
+            if (event.type === "create" || event.type === "delete") {
+              const parent = getEntry(pathDirname(changedPath));
+              if (parent && parent !== entry) parent._fire("change");
+            }
           }
         },
         { ignore: ignorePatterns }
