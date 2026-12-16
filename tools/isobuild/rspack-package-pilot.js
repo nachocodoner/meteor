@@ -46,7 +46,21 @@ const reviewed = new Map([
     sources: [
       ['reload-safety-belt.js', '98d9a95a891125f412d32fea0c5ea0c525c6f3e2717c35fa6aef0123db36e45e'],
     ],
-    digest: '39cd7f40b8678cc08c0e113414731d03dfdd7e406a437210547b07b1befdee32',
+    digest: '701a9e1df8523d2b74de94d511e8bf0c67c2e2e4febdbc1e65c3da617060c8fc',
+  }],
+  ['binary-heap', {
+    group: true,
+    version: '1.0.14',
+    dependencies: ['meteor', 'id-map', 'ecmascript'],
+    exports: ['MaxHeap', 'MinHeap', 'MinMaxHeap'],
+    imports: { IdMap: 'id-map' },
+    sources: [
+      ['binary-heap.js', 'f0d4fb8fcda6a5bf3af6e3fbad0a498b880905b5f31e449a3ee0d3ad579cc50b'],
+      ['max-heap.js', 'e9ff7e263aae94782a68c372c7bd6fdb33b8f3caa2b989fc1469cd5ef0d7c0c1'],
+      ['min-heap.js', 'e8e47aba455e104377e68e7337dadc83b06cac945ceabd1f0550af2a038baad0'],
+      ['min-max-heap.js', 'a31b0ba27840053634acb367119d5cc6ba09fd1a33eca63b47c3911243720cea'],
+    ],
+    digest: 'ba5dac602f50a5d9da1b64ce25861caa48c59afb805f45b54bb3aa685e5dd2ea',
   }],
 ]);
 
@@ -115,29 +129,77 @@ function matches(plans, results) {
     });
 }
 
-function install({ slots, spec }, { data, sourceMap }) {
+function install({ slots, spec }, { data, sourceMap }, scanned) {
   const graph = slots[0].addJavaScript({
     data, sourceMap, hash: spec.digest,
     path: internal, sourcePath: internal, mainModule: false, lazy: true,
   });
-  // Only the pinned, self-contained artifact has no external imports. Feed
-  // its exact edges to ImportScanner, retaining its normal ID and watch logic.
+  // Use only the exact edges of a verified artifact.
   graph.deps = Object.create(null);
+  for (const id of Object.keys(spec.externals || {})) {
+    graph.deps[id] = { dynamic: false, possiblySpurious: false };
+  }
+  const replacements = [];
   for (const [index, slot] of slots.entries()) {
-    const key = index === 0 ? 'main' : 'helper';
+    const key = spec.group ? `load${index}()` : index === 0 ? 'main' : 'helper';
     const wrapper = slot.addJavaScript({
       data: spec.asyncEager
         ? `Package["core-runtime"]._awaitModule(module, require("./${internal}"));\n`
         : `module.exports = require("./${internal}").${key};\n`,
     });
     wrapper.deps = { [`./${internal}`]: { dynamic: false, possiblySpurious: false } };
-    slot.sourceProcessor = null;
+    if (!scanned) {
+      slot.sourceProcessor = null;
+    } else {
+      // Reuse the scanner's actual IDs, import status and install group.
+      // Its source watches still belong to the original resources.
+      const { absModuleId, imported, meteorInstallOptions } = slot.jsOutputResources[0];
+      Object.assign(wrapper, { absModuleId, imported, meteorInstallOptions });
+      replacements.push(wrapper);
+    }
+  }
+  if (scanned) {
+    const { absModuleId, meteorInstallOptions } = replacements[0];
+    Object.assign(graph, {
+      absModuleId: absModuleId.slice(0, absModuleId.lastIndexOf('/') + 1) + internal,
+      imported: 'static', meteorInstallOptions,
+    });
+    scanned.mainModule = replacements[0];
+    scanned.files = [graph, ...replacements];
+  }
+}
+
+// Until the compiler can provide a complete graph earlier, let the ordinary
+// plugins and scanner finish for these groups. A veto retains their output
+// without a second compilation or plugin invocation.
+function finishGroups(map, inspect, staged) {
+  const { analyzePackageGroup } = require('./rspack-package-group');
+  for (const name of inspect) {
+    const result = analyzePackageGroup(map, name);
+    Console.info(`[rspackGroup] ${name}: ${JSON.stringify(result)}`);
+    const candidate = staged.get(name);
+    if (!candidate) continue;
+    const { plan, artifact } = candidate;
+    if (result.reason || result.files.length !== plan.inputs.size ||
+        result.files.some(file => !plan.inputs.has(file))) {
+      fallback(name, result.reason || 'different scanner graph');
+      continue;
+    }
+    install(plan, artifact, map.get(name));
+    Console.info(`[rspackPackages] ${name}: Rspack (verified group)`);
   }
 }
 
 export async function tryRspackPackages(batches, { include, mode }, processor) {
   const byName = new Map(batches.map(batch => [batch.unibuild.pkg.name, batch]));
   const plans = [];
+  const staged = new Map();
+  const inspect = include.filter(name => byName.has(name) &&
+    (reviewed.get(name)?.group || (mode === 'shadow' && !reviewed.has(name))));
+  if (inspect.length) {
+    batches.find(b => !b.unibuild.pkg.name).finishRspackGroups =
+      map => finishGroups(map, inspect, staged);
+  }
   for (const name of include) {
     if (!reviewed.has(name)) fallback(name, 'outside pilot');
     else if (!byName.has(name)) fallback(name, 'not in this target');
@@ -182,6 +244,10 @@ export async function tryRspackPackages(batches, { include, mode }, processor) {
   // Validate all output before changing any slot. Shadow never publishes it.
   if (mode === 'shadow') return reject('shadow match');
   plans.forEach((plan, i) => {
+    if (plan.spec.group) {
+      staged.set(plan.name, { plan, artifact: results[i] });
+      return;
+    }
     install(plan, results[i]);
     Console.info(`[rspackPackages] ${plan.name}: Rspack ${version} (${reused ? 'cached' : 'compiled'} target)`);
   });

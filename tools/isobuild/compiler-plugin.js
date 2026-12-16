@@ -1589,6 +1589,11 @@ export class PackageSourceBatch {
       }
     });
 
+    // Missing meteor/<package> and deep imports have now been relocated.
+    // Never use a partial graph to approve a replacement.
+    if (!buildmessage.jobHasMessages()) {
+      map.get(null)?.batch.finishRspackGroups?.(map);
+    }
     return this._watchOutputFiles(map);
   }
 
