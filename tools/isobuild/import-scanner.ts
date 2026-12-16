@@ -333,8 +333,7 @@ const IMPORT_SCANNER_CACHE = new LRUCache({
 // calling module.useNode() immediately, but it's important that we have
 // something to include in the bundle so that parent modules have
 // something to resolve.
-const useNodeStub: Omit<RawFile, "absPath"> = function () {
-  const dataString = "module.useNode();";
+function makeNodeStub(dataString: string) {
   const data = Buffer.from(dataString, "utf8");
   return {
     type: "js",
@@ -343,7 +342,10 @@ const useNodeStub: Omit<RawFile, "absPath"> = function () {
     hash: sha1(data),
     deps: Object.create(null),
   };
-}();
+}
+
+const useNodeStub = makeNodeStub("module.useNode();");
+const useESModuleStub = makeNodeStub('module.useNode("module");');
 
 export type ImportScannerOptions = {
   name: string;
@@ -535,7 +537,7 @@ export default class ImportScanner {
         // that lets Node evaluate the original module.
         const compiledFile = file;
         file = {
-          ...useNodeStub,
+          ...useESModuleStub,
           type: "js",
           absPath: file.absPath,
           sourcePath: file.sourcePath,
@@ -1362,31 +1364,12 @@ export default class ImportScanner {
 
     const realPath = this.realPath(absPath);
 
-    let rawFile = await this.getInfoByRealPath(realPath);
-    if (rawFile) {
-      // If we already have a file with the same real path, use its data
-      // rather than reading the file again, or generating a stub. This
-      // logic enables selective compilation of node_modules in an elegant
-      // way: just expose the package directory within the application
-      // (outside of node_modules) using a symlink, so that it will be
-      // compiled as application code. When the package is imported from
-      // node_modules, the compiled version will be used instead of the
-      // raw version found in node_modules. See also:
-      // https://github.com/meteor/meteor-feature-requests/issues/6
-
-    } else if (this.shouldUseNode(absModuleId, absPath)) {
-      // On the server, modules in node_modules directories will be
-      // handled natively by Node, so we just need to generate a stub
-      // module that calls module.useNode(), rather than calling
-      // this._readModule to read the actual module file. Note that
-      // useNodeStub includes an empty .deps property, which will make
-      // this._scanFile(depFile, dynamic) return immediately.
-      rawFile = {
-        ...useNodeStub,
-        absPath,
-      };
-
-    } else {
+    // Prefer a file compiled through a symlink outside node_modules over
+    // generating a native stub (meteor/meteor-feature-requests#6). Both
+    // kinds of stub have empty deps so the scanner stops at this boundary.
+    let rawFile = await this.getInfoByRealPath(realPath) ||
+      this.getNodeStub(absModuleId, absPath);
+    if (!rawFile) {
       rawFile = absModuleId.endsWith("/package.json")
         ? this.readPackageJson(absPath)
         : await this.readModule(absPath);
@@ -1418,9 +1401,9 @@ export default class ImportScanner {
 
   // Similar to logic in Module.prototype.useNode as defined in
   // packages/modules-runtime/server.js. Introduced to fix issue #10122.
-  private shouldUseNode(absModuleId: string, absPath: string) {
+  private getNodeStub(absModuleId: string, absPath: string): RawFile | null {
     if (! this.isServerNpmModule(absModuleId)) {
-      return false;
+      return null;
     }
 
     // Below this point, we know we're dealing with a module in
@@ -1434,19 +1417,19 @@ export default class ImportScanner {
     if (dotExt === ".json") {
       // There's no benefit to using Node to evaluate JSON modules, since
       // there's nothing Node-specific about the parsing of JSON.
-      return false;
+      return null;
     }
 
     if (this.isESM(absPath)) {
-      return this.cannotBundleESM(absPath);
+      return this.cannotBundleESM(absPath) ? { ...useESModuleStub, absPath } : null;
     }
 
     // Everything else (.node, .wasm, whatever) needs to be handled
     // natively by Node.
-    return true;
+    return { ...useNodeStub, absPath };
   }
 
-  // Like shouldUseNode, but only true for ESM modules that cannot be
+  // Like getNodeStub, but only true for ESM modules that cannot be
   // bundled. Such modules must be evaluated natively even if a compiler
   // plugin already compiled them as application source files (for example,
   // .mjs files in the application's node_modules directory).
@@ -1497,7 +1480,9 @@ export default class ImportScanner {
         optimisticLookupPackageJsonArray(this.sourceRoot, relDir);
       // Setting "type":"module" in package.json makes Node treat .js
       // files within the package as ESM modules.
-      return pkgJsonArray.some(pkgJson => pkgJson?.type === "module");
+      // The nearest package scope wins, including a nested package.json
+      // that omits type or explicitly switches back to CommonJS.
+      return pkgJsonArray[pkgJsonArray.length - 1]?.type === "module";
     }
 
     return false;

@@ -45,7 +45,7 @@ makeInstallerOptions.fallback.resolve = function (id, parentId, error) {
 meteorInstall = makeInstaller(makeInstallerOptions);
 var Module = meteorInstall.Module;
 
-Module.prototype.useNode = function () {
+Module.prototype.useNode = function (format) {
   if (typeof npmRequire !== "function") {
     // Can't use Node if npmRequire is not defined.
     throw new Error('npmRequire must be defined to use useNode');
@@ -66,7 +66,10 @@ Module.prototype.useNode = function () {
   try {
     this.exports = npmRequire(this.id);
   } catch (error) {
-    if (! canImportAsync(this, error)) {
+    // A CommonJS entry may already have run user code before a nested
+    // require() hit top-level await. Importing the parent would run it
+    // twice. Only a native ESM stub can refer to an async module job.
+    if (format !== "module" || ! canImportAsync(this, error)) {
       throw error;
     }
 

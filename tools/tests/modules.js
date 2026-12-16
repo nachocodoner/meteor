@@ -106,6 +106,56 @@ selftest.define('modules - test modern app', async function() {
   });
 });
 
+selftest.define('modules - do not replay a commonjs parent of an async esm dependency', async () => {
+  const s = new Sandbox();
+  await s.init();
+  await s.createApp('myapp', 'package-tests');
+  s.cd('myapp');
+  s.append('.meteor/packages', '\nwith-main-module\n');
+  const pkg = 'packages/with-main-module';
+  const dir = `${pkg}/node_modules/async-graph`;
+  s.mkdir(`${pkg}/node_modules`);
+  s.mkdir(dir);
+  s.write(`${dir}/package.json`, JSON.stringify({
+    name: 'async-graph', version: '1.0.0', type: 'module', main: 'parent.cjs',
+  }));
+  s.write(`${dir}/leaf.js`, `
+    export const url = import.meta.url;
+    export const value = await Promise.resolve(42);
+  `);
+  s.write(`${dir}/parent.cjs`, `
+    globalThis.calls = (globalThis.calls || 0) + 1;
+    console.log("commonjs call " + globalThis.calls);
+    module.exports = require("./leaf.js");
+  `);
+  s.write(`${pkg}/package.js`, `
+    Package.describe({ name: 'with-main-module', version: '0.0.1' });
+    Package.onUse(api => {
+      api.use('ecmascript', 'server');
+      api.mainModule('with-main-module.js', 'server');
+    });
+  `);
+  s.write(`${pkg}/with-main-module.js`, `
+    import 'async-graph';
+    console.log('unexpected success');
+  `);
+  const manifest = JSON.parse(s.read('package.json'));
+  manifest.dependencies['async-graph'] = `file:${dir}`;
+  s.write('package.json', JSON.stringify(manifest));
+  const install = s.run('npm', '--prefix', '.', 'install', '--ignore-scripts');
+  install.waitSecs(60);
+  await install.expectExit(0);
+  const run = s.run('--once');
+  run.waitSecs(90);
+  await run.match('commonjs call 1');
+  await run.expectExit(1);
+  // Synchronous boot errors and async queue errors use different streams.
+  selftest.expectTrue(run.outputLog.get().some(line =>
+    line.text.includes('ERR_REQUIRE_ASYNC_MODULE')));
+  run.forbidAll('commonjs call 2');
+  run.forbidAll('unexpected success');
+});
+
 selftest.define('modules - unimported lazy files', async function() {
   const s = new Sandbox();
   await s.init();
