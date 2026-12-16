@@ -4,35 +4,35 @@ var JSON5 = Npm.require("json5");
 // milliseconds to load, and every build-plugin image that includes
 // babel-compiler would otherwise pay that cost at plugin initialization
 // even if it never transpiles anything (e.g. minifier plugins).
-// A failure to load one of these dependencies is an installation problem,
-// not a compilation problem, so it must not be swallowed by the
-// SWC-to-Babel fallback in processOneFileForTarget.
-function requireCompilerDependency(name) {
-  try {
-    return Npm.require(name);
-  } catch (error) {
-    error.compilerDependencyLoadFailure = true;
-    throw error;
-  }
-}
-
 let SWC = null;
 function getSWC() {
-  return SWC || (SWC = requireCompilerDependency("@meteorjs/swc-core"));
+  return SWC || (SWC = Npm.require("@meteorjs/swc-core"));
 }
 
 let reifyCompile = null;
 function getReifyCompile() {
   return reifyCompile ||
-    (reifyCompile =
-      requireCompilerDependency("@meteorjs/reify/lib/compiler").compile);
+    (reifyCompile = Npm.require("@meteorjs/reify/lib/compiler").compile);
 }
+
+// Only the two parsers can request Babel fallback. In particular a transform
+// can throw a SyntaxError after parsing succeeded.
+class UnsupportedSyntax extends Error {}
 
 let reifyAcornParse = null;
 function getReifyAcornParse() {
-  return reifyAcornParse ||
-    (reifyAcornParse =
-      requireCompilerDependency("@meteorjs/reify/lib/parsers/acorn").parse);
+  if (!reifyAcornParse) {
+    const { parse } = Npm.require("@meteorjs/reify/lib/parsers/acorn");
+    reifyAcornParse = code => {
+      try {
+        return parse(code);
+      } catch (error) {
+        if (error instanceof SyntaxError) throw new UnsupportedSyntax(error.message);
+        throw error;
+      }
+    };
+  }
+  return reifyAcornParse;
 }
 var fs = Npm.require('fs');
 var path = Npm.require('path');
@@ -84,8 +84,19 @@ function compileWithBabel(source, babelOptions, cacheOptions) {
 
 function compileWithSwc(source, swcOptions = {}, { features }) {
   return profile('SWC.compile', function () {
-    // Perform SWC transformation.
-    const transformed = getSWC().transformSync(source, swcOptions);
+    const swc = getSWC();
+    let transformed;
+    try {
+      transformed = swc.transformSync(source, swcOptions);
+    } catch (error) {
+      // The native binding also reports invalid options and missing plugins
+      // as GenericFailure. Only its syntax diagnostic permits a retry.
+      if (error?.code === 'GenericFailure' &&
+          /\nCaused by:\s+Syntax Error\s*$/.test(error.message)) {
+        throw new UnsupportedSyntax(error.message);
+      }
+      throw error;
+    }
 
     let content = transformed.code;
 
@@ -537,13 +548,8 @@ BCp.processOneFileForTarget = function (inputFile, source) {
             });
           }
         } catch (e) {
-          if (e.compilerDependencyLoadFailure) {
-            // A broken SWC/reify installation should fail loudly rather
-            // than silently falling back to Babel for every file.
-            throw e;
-          }
+          if (!shouldUseSwc || !(e instanceof UnsupportedSyntax)) throw e;
           this._swcIncompatible[cacheKey] = true;
-          // If SWC fails, fall back to Babel
 
           babelOptions = setupBabelOptions();
           compilation = compileWithBabel(source, babelOptions, cacheOptions);
