@@ -1,4 +1,4 @@
-// Server experiment. Only complete, reviewed graphs are eligible.
+// Only complete, reviewed graphs are eligible for a particular target.
 // Neither a package name nor a successful compilation proves compatibility.
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -51,9 +51,14 @@ const reviewed = new Map([
   }],
 ]);
 
-function fallback(name, reason) {
-  Console.info(`[rspackPackages] ${name}: Meteor (${reason})`);
-}
+// The web implementation shares the input contract, but has a distinct
+// SWC target and reviewed output. Never reuse a server artifact by name.
+const reviewedBrowser = new Map([
+  ['check', {
+    ...reviewed.get('check'),
+    digest: 'fc61aec8e3b4605cc27e333d6ca7baec039e7e148b70c608ec8d83b81333c8ac',
+  }],
+]);
 
 function supportsAsyncEntries(runtime) {
   // An old core-runtime silently proceeds to the next package. Until the
@@ -123,7 +128,7 @@ export function tryRspackServerEntry(batches, mode, InputFile) {
   Console.info(`[rspackServerEntry] queued ${app.processor.buildMode} server bundle`);
 }
 
-function planPackage(batch, spec, runtime) {
+function planPackage(batch, spec, runtime, fallback) {
   const { unibuild: u, resourceSlots } = batch;
   const { name, version } = u.pkg;
   if (u.kind !== 'main' || version !== spec.version || !batch.useMeteorInstall ||
@@ -219,14 +224,24 @@ function reviewedDevelopmentGroup(plans, app, InputFile) {
 }
 
 export async function tryRspackPackages(batches, { include, mode }, processor, InputFile) {
+  const browser = processor.arch === 'web.browser';
+  const registry = browser ? reviewedBrowser : reviewed;
+  const tag = browser ? 'rspackBrowserPackages' : 'rspackPackages';
+  const fallback = (name, reason) => Console.info(`[${tag}] ${name}: Meteor (${reason})`);
   const byName = new Map(batches.map(batch => [batch.unibuild.pkg.name, batch]));
+  // Rspack can hot-update app chunks. Meteor's package HMR also resets
+  // Reify setters and needs a separate replacement contract.
+  if (browser && byName.has('hot-module-replacement')) {
+    include.forEach(name => fallback(name, 'Meteor package HMR'));
+    return;
+  }
   const plans = [];
   for (const name of include) {
-    if (!reviewed.has(name)) fallback(name, 'outside pilot');
+    if (!registry.has(name)) fallback(name, 'outside pilot');
     else if (!byName.has(name)) fallback(name, 'not in this target');
     else if (!byName.has('rspack')) fallback(name, 'no Rspack integration');
     else {
-      const plan = planPackage(byName.get(name), reviewed.get(name), byName.get('core-runtime'));
+      const plan = planPackage(byName.get(name), registry.get(name), byName.get('core-runtime'), fallback);
       if (plan) plans.push(plan);
     }
   }
@@ -270,8 +285,8 @@ export async function tryRspackPackages(batches, { include, mode }, processor, I
   }
   const reused = matches(plans, results);
   if (!reused) {
-    results = await Profile.time('rspackPackages.compile', () =>
-      compilePackageTarget(engine.rspack, plans));
+    results = await Profile.time(`${tag}.compile`, () =>
+      compilePackageTarget(engine.rspack, plans, { browser }));
     if (!matches(plans, results)) return reject('unreviewed output');
     if (cache) await files.writeFileAtomically(cache, JSON.stringify(results));
   }
@@ -279,6 +294,6 @@ export async function tryRspackPackages(batches, { include, mode }, processor, I
   if (mode === 'shadow') return reject('shadow match');
   plans.forEach((plan, i) => {
     install(plan, results[i]);
-    Console.info(`[rspackPackages] ${plan.name}: Rspack ${version} (${reused ? 'cached' : 'compiled'} target)`);
+    Console.info(`[${tag}] ${plan.name}: Rspack ${version} (${reused ? 'cached' : 'compiled'} target)`);
   });
 }

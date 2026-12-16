@@ -152,47 +152,69 @@ describe('Regressions / Source Maps /', () => {
     }
   }, 600000);
 
-  test('refreshes watched package maps when the browser script is identical', async () => {
+  async function startCheckPackage(selection = false) {
     const pkg = 'packages/check';
-    const sourcePath = `${pkg}/match.js`;
-    const file = path.join(appDir, sourcePath);
+    const file = path.join(appDir, pkg, 'match.js');
     await fs.copy(path.resolve(__dirname, '../..', pkg), path.join(appDir, pkg));
     await fs.appendFile(path.join(appDir, '.meteor/packages'), '\ncheck\n');
     const filename = path.join(appDir, 'package.json');
     const config = await fs.readJson(filename);
-    config.meteor.modern = { webArchOnly: false };
+    config.meteor.modern = { webArchOnly: false, rspackBrowserPackages: selection };
     await fs.writeJson(filename, config);
     await enableRspack();
     await startApp();
+    return { file, original: await fs.readFile(file, 'utf8') };
+  }
 
+  async function openCheckClient(legacy) {
+    const context = await browser.newContext(legacy ? { userAgent: legacyUserAgent } : {});
+    contexts.push(context);
+    const page = await context.newPage();
+    const inspector = browserInspector(await context.newCDPSession(page), context.request);
+    await inspector.send('Debugger.enable');
+    await page.goto(`http://localhost:${PORT}/`);
+    await page.waitForFunction(() => globalThis.sourceMapProbe);
+    expect(await page.evaluate(() => __meteor_runtime_config__.isModern)).toBe(!legacy);
+    return { page, inspector };
+  }
+
+  async function inspectCheck(inspector, contents) {
+    const { script, map } = await functionMap(inspector, 'Package.check.check');
+    const source = fixtureSource(map, 'packages/check/match.js', contents);
+    expect(source).toBe('meteor://💻app/packages/check/match.js');
+    await checkBreakpoint(inspector, {
+      script, map, source,
+      start: sourcePosition(contents, 'currentArgumentChecker.getOrNull'),
+      next: sourcePosition(contents, 'if (argChecker)'),
+      expression: "Package.check.check('probe', String)",
+      async onPause([frame]) {
+        const { result } = await inspector.send('Debugger.evaluateOnCallFrame', {
+          callFrameId: frame.callFrameId, expression: 'value',
+        });
+        expect(result.value).toBe('probe');
+      },
+    });
+    const { exceptionDetails } = await inspector.send('Runtime.evaluate', {
+      expression: "Package.check.check({x:'bad'}, {x:Number})",
+    });
+    const [format, caller] = exceptionDetails.stackTrace.callFrames.filter(
+      frame => frame.scriptId === script.scriptId,
+    );
+    expectOriginal(map, format, source, sourcePosition(contents, 'new Match.Error'));
+    const call = sourcePosition(contents, 'throw format(result)');
+    expectOriginal(map, caller, source, { line: call.line, column: call.column + 'throw '.length });
+    const { scriptSource } = await inspector.send('Debugger.getScriptSource', {
+      scriptId: script.scriptId,
+    });
+    return { script, scriptSource };
+  }
+
+  test('refreshes watched package maps when the browser script is identical', async () => {
+    const { file, original } = await startCheckPackage();
     const clients = [];
-    const inspect = async (inspector, contents) => {
-      const { script, map } = await functionMap(inspector, 'Package.check.check');
-      const source = fixtureSource(map, sourcePath, contents);
-      expect(source).toBe(`meteor://💻app/${sourcePath}`);
-      await checkBreakpoint(inspector, {
-        script, map, source,
-        start: sourcePosition(contents, 'currentArgumentChecker.getOrNull'),
-        next: sourcePosition(contents, 'if (argChecker)'),
-        expression: "Package.check.check('probe', String)",
-      });
-      const { scriptSource } = await inspector.send('Debugger.getScriptSource', {
-        scriptId: script.scriptId,
-      });
-      return { script, scriptSource };
-    };
-
-    const original = await fs.readFile(file, 'utf8');
     for (const legacy of [false, true]) {
-      const context = await browser.newContext(legacy ? { userAgent: legacyUserAgent } : {});
-      contexts.push(context);
-      const page = await context.newPage();
-      const inspector = browserInspector(await context.newCDPSession(page), context.request);
-      await inspector.send('Debugger.enable');
-      await page.goto(`http://localhost:${PORT}/`);
-      await page.waitForFunction(() => globalThis.sourceMapProbe);
-      expect(await page.evaluate(() => __meteor_runtime_config__.isModern)).toBe(!legacy);
-      const before = await inspect(inspector, original);
+      const { page, inspector } = await openCheckClient(legacy);
+      const before = await inspectCheck(inspector, original);
       await page.evaluate(() => { globalThis.oldPackage = true; });
       clients.push({ page, inspector, before });
     }
@@ -205,12 +227,60 @@ describe('Regressions / Source Maps /', () => {
         () => globalThis.sourceMapProbe && !globalThis.oldPackage,
         null, { timeout: 60000 },
       );
-      const after = await inspect(inspector, shifted);
+      const after = await inspectCheck(inspector, shifted);
       expect(after.scriptSource).toBe(before.scriptSource);
       expect(after.script.url).not.toBe(before.script.url);
       expect(after.script.sourceMapURL).not.toBe(before.script.sourceMapURL);
       await inspector.close();
     }
+  }, 600000);
+
+  test('a delegated browser package survives lazy app HMR and falls back on edit', async () => {
+    const lazyPath = 'imports/lazy.ts';
+    const lazy = await fs.readFile(path.join(appDir, lazyPath), 'utf8') + `
+      import { check, Match } from 'meteor/check';
+      import { isPlainObject } from 'meteor/check/isPlainObject';
+      globalThis.lazyCheck = { check, Match, isPlainObject, probe, fail };
+      globalThis.activations = (globalThis.activations || 0) + 1;
+      if (import.meta.webpackHot) import.meta.webpackHot.accept();
+    `;
+    await fs.writeFile(path.join(appDir, lazyPath), lazy);
+    const { file, original } = await startCheckPackage({ mode: 'auto', include: ['check'] });
+    const { page, inspector } = await openCheckClient(false);
+    const before = await inspectCheck(inspector, original);
+    expect(before.scriptSource).toContain('__rspack_graph.js');
+    for (const target of ['web.browser.legacy', 'server']) {
+      const script = path.join(appDir, '.meteor/local/build/programs', target, 'packages/check.js');
+      expect(await fs.readFile(script, 'utf8')).not.toContain('__rspack_graph.js');
+    }
+
+    expect(await page.evaluate(() => typeof globalThis.lazyCheck)).toBe('undefined');
+    await page.evaluate(() => { globalThis.pageState = Package.check.check; });
+    async function checkLazy(contents, activations) {
+      expect(await page.evaluate(async () => {
+        await sourceMapProbe.loadLazy();
+        const first = sourceMapLazy;
+        await sourceMapProbe.loadLazy();
+        const { check, Match, isPlainObject } = lazyCheck;
+        return {
+          same: first === sourceMapLazy && check === pageState && Match === Package.check.Match &&
+            isPlainObject === require('meteor/check/isPlainObject').isPlainObject,
+          count: globalThis.activations,
+        };
+      })).toEqual({ same: true, count: activations });
+      await checkDebugging(inspector, null, 'lazyCheck', lazyPath, contents);
+    }
+    await checkLazy(lazy, 1);
+    const changed = '\n\n' + lazy.replace('input + 3', 'input + 4');
+    await fs.writeFile(path.join(appDir, lazyPath), changed);
+    await page.waitForFunction(() => globalThis.lazyCheck?.probe(5) === 18);
+    await checkLazy(changed, 2);
+
+    const shifted = '\n\n' + original;
+    await fs.writeFile(file, shifted);
+    await page.waitForFunction(() => globalThis.sourceMapProbe && !globalThis.pageState);
+    expect((await inspectCheck(inspector, shifted)).scriptSource).not.toContain('__rspack_graph.js');
+    await inspector.close();
   }, 600000);
 
   test.each(['Meteor', 'Meteor with external maps', 'Rspack'])(

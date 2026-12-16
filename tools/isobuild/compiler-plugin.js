@@ -162,7 +162,14 @@ export class CompilerPluginProcessor {
 
     const productionBuild = global.currentCommand?.name === 'build' && self.buildMode === 'production';
     const developmentRun = global.currentCommand?.name === 'run' && self.buildMode === 'development';
-    if ((productionBuild || developmentRun) && archinfo.matches(self.arch, 'os') &&
+    if (developmentRun && self.arch === 'web.browser' && self.unibuilds.some(u => !u.pkg.name)) {
+      const { getMeteorConfig } = require('../tool-env/meteor-config');
+      const selection = getMeteorConfig()?.modern?.rspackBrowserPackages;
+      if (selection) {
+        const { tryRspackPackages } = require('./rspack-package-pilot');
+        await tryRspackPackages(sourceBatches, selection, self, InputFile);
+      }
+    } else if ((productionBuild || developmentRun) && archinfo.matches(self.arch, 'os') &&
         self.unibuilds.some(u => !u.pkg.name)) {
       const { getMeteorConfig } = require('../tool-env/meteor-config');
       const { rspackPackages, rspackServerEntry, rspackServerTarget, transpiler } =

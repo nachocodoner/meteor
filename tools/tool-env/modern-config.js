@@ -28,6 +28,14 @@ const normalizeDefaults = (r = false) => Object.fromEntries(
   ]),
 );
 
+function packageSelection(pilot) {
+  if ((pilot?.mode === 'shadow' || pilot?.mode === 'auto') &&
+      Array.isArray(pilot.include) && pilot.include.length &&
+      pilot.include.every(name => typeof name === 'string' && name.length)) {
+    return { mode: pilot.mode, include: [...new Set(pilot.include)] };
+  }
+}
+
 function normalizeModernConfig(r = false) {
   const config = normalizeDefaults(r);
   if (config.transpiler === true &&
@@ -40,15 +48,13 @@ function normalizeModernConfig(r = false) {
   if (r?.rspackServerEntry === 'shadow' || r?.rspackServerEntry === 'auto') {
     config.rspackServerEntry = r.rspackServerEntry;
   }
-  const pilot = r?.rspackPackages;
-  if ((pilot?.mode === 'shadow' || pilot?.mode === 'auto') &&
-      Array.isArray(pilot.include) && pilot.include.length &&
-      pilot.include.every(name => typeof name === 'string' && name.length)) {
-    config.rspackPackages = { mode: pilot.mode, include: [...new Set(pilot.include)] };
-    if (pilot.development === true && config.transpiler === true) {
-      config.rspackPackages.development = true;
-    }
+  const server = packageSelection(r?.rspackPackages);
+  if (server) {
+    if (r.rspackPackages.development === true && config.transpiler === true) server.development = true;
+    config.rspackPackages = server;
   }
+  const browser = packageSelection(r?.rspackBrowserPackages);
+  if (browser && config.transpiler === true) config.rspackBrowserPackages = browser;
   return config;
 }
 

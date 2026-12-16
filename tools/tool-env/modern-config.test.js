@@ -1,4 +1,23 @@
-const { resolveModernConfig } = require('./modern-config');
+const { normalizeModernConfig, resolveModernConfig } = require('./modern-config');
+
+test('browser and server package selection roll back independently', () => {
+  const server = { mode: 'auto', include: ['check'], development: true };
+  const browser = { mode: 'shadow', include: ['check'] };
+  const select = (rspackPackages, rspackBrowserPackages, transpiler = true) =>
+    normalizeModernConfig({ rspackPackages, rspackBrowserPackages, transpiler });
+  expect(select(server, browser)).toMatchObject({
+    rspackPackages: server, rspackBrowserPackages: browser,
+  });
+  expect(select(false, browser).rspackPackages).toBeUndefined();
+  expect(select(false, browser).rspackBrowserPackages).toEqual(browser);
+  expect(select(server, false).rspackPackages).toEqual(server);
+  for (const setting of [
+    normalizeModernConfig(true), select(server), select(server, false),
+    select(server, true), select(server, browser, false), select(server, browser, {}),
+  ]) {
+    expect(setting.rspackBrowserPackages).toBeUndefined();
+  }
+});
 
 test('watched packages need their own opt-in and the default modern compiler', () => {
   const saved = process.env.METEOR_MODERN;

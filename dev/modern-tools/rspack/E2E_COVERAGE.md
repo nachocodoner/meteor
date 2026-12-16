@@ -60,6 +60,7 @@ Small TypeScript fixture for source-map correctness (#14655); focused debugging 
 | Babel and SWC legacy map composition; warm Meteor caches update maps when generated JavaScript is unchanged (Rspack cache cleared) | Build (debug) |
 | Warm Rspack and Meteor caches: location-only edits update client and server map contents and token positions with identical generated scripts | Build (debug) |
 | Modern and legacy browser programs refresh a non-HMR package after a map-only edit; script bytes stay identical, both URLs and debugger positions change | Run |
+| Modern `check` delegation only: lazy imports, deep helper identity, state-preserving app HMR, package refresh and mapped `Match.Error` frames on fallback | Run |
 | Debug and production bundles boot and execute eager and lazy browser code | Build |
 | App paths containing spaces and Unicode; inline and external map references accepted | All |
 

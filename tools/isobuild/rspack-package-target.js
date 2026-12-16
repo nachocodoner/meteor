@@ -1,11 +1,10 @@
-// The app compiler has already finished when the server's resource slots
-// become available. Compile the selected package entries together, without
-// importing the app or changing its loaders, aliases or startup order.
+// Compile the selected package entries together from Meteor's resource
+// slots, without importing the app or changing its loaders or startup order.
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export async function compilePackageTarget(rspack, plans) {
+export async function compilePackageTarget(rspack, plans, { browser = false } = {}) {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'meteor-package-'));
   try {
     const entry = {};
@@ -34,7 +33,7 @@ export async function compilePackageTarget(rspack, plans) {
     const output = join(dir, 'out');
     const stats = await new Promise((resolve, reject) => {
       rspack({
-        context: dir, entry, target: 'node', mode: 'production',
+        context: dir, entry, target: browser ? ['web', 'es2015'] : 'node', mode: 'production',
         devtool: 'hidden-source-map',
         output: {
           path: output, filename: '[name].js',
@@ -46,7 +45,7 @@ export async function compilePackageTarget(rspack, plans) {
         },
         module: { rules: [{
           test: /\.js$/, loader: 'builtin:swc-loader',
-          options: { swcrc: false, jsc: { target: 'es2022' } },
+          options: { swcrc: false, jsc: { target: browser ? 'es2015' : 'es2022' } },
         }] },
         // Each entry must be independently loadable by Meteor's package
         // queue. The reviewed graphs have no shared or split chunks.
