@@ -57,10 +57,9 @@ Small TypeScript fixture for source-map correctness (#14655); focused debugging 
 | Shared server package target: distinct source maps, module/global/registry identity and `Match.Error` behavior for `check` alongside `force-ssl-common` | Build (production) |
 | Debug maps for modern, legacy, and Cordova web programs, plus Rspack's emitted production maps | Build |
 | Babel and SWC legacy map composition; warm Meteor caches update maps when generated JavaScript is unchanged (Rspack cache cleared) | Build (debug) |
+| Warm Rspack and Meteor caches: location-only edits update client and server map contents and token positions with identical generated scripts | Build (debug) |
 | Debug and production bundles boot and execute eager and lazy browser code | Build |
 | App paths containing spaces and Unicode; inline and external map references accepted | All |
-
-A separate warm-Rspack-cache regression is skipped pending a fix for stale upstream maps after edits that only shift source locations; see the fixture README.
 
 ### react
 

@@ -465,16 +465,31 @@ describe('Regressions / Source Maps /', () => {
         originalPath,
         '\n\n' + (await fs.readFile(originalPath, 'utf8')),
       );
-      // Isolate Meteor's compiler/linker caches. Rspack's persistent cache
-      // currently retains the old upstream map for this edit (see below).
-      if (!keepRspackCache) {
-        await fs.remove(path.join(appDir, 'node_modules/.cache/rspack'));
+      const cache = path.join(appDir, 'node_modules/.cache/rspack');
+      const serverPath = path.join(appDir, '_build/main-prod/server-rspack.js');
+      let serverBefore;
+      if (keepRspackCache) {
+        expect(await fs.pathExists(cache)).toBe(true);
+        serverBefore = await fs.readFile(serverPath, 'utf8');
+        // Move the server message checked by checkEmittedMap, keeping the
+        // Error constructor (and its installed stack trace) on the same line.
+        const probe = path.join(appDir, 'server/probe.ts');
+        const source = await fs.readFile(probe, 'utf8');
+        const shifted = source.replace('new Error(', 'new Error(\n\n    ');
+        expect(shifted).not.toBe(source);
+        await fs.writeFile(probe, shifted);
+      } else {
+        // Isolate Meteor's compiler and linker caches in the other cases.
+        await fs.remove(cache);
       }
       await cleanupTempDir(buildOutputDir);
       ({ buildOutputDir } = await buildMeteorApp(appDir, {
         commandOptions: ['--directory', '--server-only', '--debug'],
       }));
       expect(await fs.readFile(generatedPath, 'utf8')).toBe(before);
+      if (keepRspackCache) {
+        expect(await fs.readFile(serverPath, 'utf8')).toBe(serverBefore);
+      }
       // Identical JavaScript must now map to the shifted original lines and
       // embed the updated source contents, even with Meteor's caches still warm.
       await checkBuildMaps();
@@ -524,10 +539,7 @@ describe('Regressions / Source Maps /', () => {
     600000,
   );
 
-  // Known failure with Rspack 2.2.0: an edit that changes only source locations
-  // leaves client-rspack.js.map stale in its persistent cache, before Meteor
-  // reads it. Keep the full regression ready for a candidate fixing this gap.
-  test.skip(
+  test(
     'updates source locations with a warm Rspack persistent cache',
     () => checkBuild('debug', 'Babel', { keepRspackCache: true }),
     600000,

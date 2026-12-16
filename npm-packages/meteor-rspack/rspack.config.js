@@ -10,6 +10,7 @@ const HtmlRspackPlugin = require('./plugins/HtmlRspackPlugin.js');
 const { RequireExternalsPlugin } = require('./plugins/RequireExtenalsPlugin.js');
 const { AssetExternalsPlugin } = require('./plugins/AssetExternalsPlugin.js');
 const { ServerModulesPlugin, sourceURL, supportsServerModules } = require('./plugins/ServerModulesPlugin.js');
+const { PersistentSourceMapsPlugin } = require('./plugins/PersistentSourceMapsPlugin.js');
 const { MeteorRspackOutputPlugin, extractDelegatedExtensions } = require('./plugins/MeteorRspackOutputPlugin.js');
 const { generateEagerTestFile } = require("./lib/test.js");
 const { getMeteorIgnoreEntries, createIgnoreGlobConfig } = require("./lib/ignore");
@@ -951,6 +952,7 @@ module.exports = async function (inMeteor = {}, argv = {}) {
     }
   }
 
+  if (isProd) config.plugins.push(new PersistentSourceMapsPlugin());
   const shouldDisablePlugins = config?.disablePlugins != null;
   if (shouldDisablePlugins) {
     config = disablePlugins(config, config.disablePlugins);

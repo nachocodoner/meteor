@@ -1,5 +1,3 @@
-const { createHash } = require('node:crypto');
-
 // Node loads the application and its lazy chunks as ES modules. Preserve the
 // existing server-rspack.js contract: Meteor waits for this module's promise.
 // The scope belongs to the installed application, never to the process.
@@ -32,22 +30,6 @@ module.exports = import(url.href).then(scope => scope.start(require, Npm, Assets
       test: /\.mjs$/,
     }).apply(compiler);
     compiler.hooks.thisCompilation.tap(name, compilation => {
-      // Rspack 2.2.7 reuses the minified map when only input locations
-      // change. Include the incoming map in the per-chunk minimizer key.
-      // The default minimizer discards this trailing comment.
-      if (compiler.options.cache && compiler.options.optimization.minimize) {
-        compilation.hooks.processAssets.tap({
-          name, stage: Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE - 1,
-        }, () => {
-          for (const { name: file, source } of compilation.getAssets()) {
-            if (!file.startsWith(`${this.directory}/`) || !file.endsWith('.mjs')) continue;
-            const map = source.map();
-            if (!map) continue;
-            const key = createHash('sha256').update(JSON.stringify(map)).digest('hex');
-            compilation.updateAsset(file, new sources.ConcatSource(source, `\n/* map:${key} */`));
-          }
-        });
-      }
       compilation.hooks.processAssets.tap({
         name, stage: Compilation.PROCESS_ASSETS_STAGE_REPORT,
       }, () => {
