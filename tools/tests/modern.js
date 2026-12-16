@@ -476,6 +476,45 @@ selftest.define("modern build stack - transpiler custom swc.config.js", async fu
   });
 });
 
+selftest.define("modern build stack - reselect swc configuration on rebuild", async function () {
+  await withEnv({ METEOR_MODERN: 'true' }, async () => {
+    const s = new Sandbox();
+    await s.init();
+    await s.createApp("modern", "modern");
+    await s.cd("modern");
+
+    const config = value => ({
+      jsc: { transform: { optimizer: { globals: { vars: {
+        SWC_CONFIG_PROBE: JSON.stringify(value)
+      } } } } }
+    });
+    s.write(".swcrc", JSON.stringify(config("json")));
+    await writeSwcConfigJs(s, config("js"));
+    const main = 'server/main.js';
+    const source = `
+      const selected = typeof SWC_CONFIG_PROBE === 'undefined' ? 'default' : SWC_CONFIG_PROBE;
+      console.log('selected swc config: ' + selected);
+    `;
+    s.write(main, source);
+    const run = s.run();
+    try {
+      run.waitSecs(waitToStart);
+      await run.match("selected swc config: json");
+      await run.match("App running at");
+      // Force a rebuild even when a dynamic settings file isn't itself watched.
+      for (const [file, value] of [['.swcrc', 'js'], ['swc.config.js', 'default']]) {
+        s.unlink(file);
+        s.write(main, source + `\n// ${value}\n`);
+        run.waitSecs(waitToStart);
+        await run.match("selected swc config: " + value);
+        await run.match("Meteor server restarted");
+      }
+    } finally {
+      await run.stop();
+    }
+  });
+});
+
 selftest.define("modern build stack - transpiler files", async function () {
   await withEnv({ METEOR_MODERN: 'true' }, async () => {
     const s = new Sandbox();

@@ -126,51 +126,33 @@ BCp.initializeMeteorAppConfig = function () {
   return meteorConfig;
 };
 
-let lastModifiedSwcConfig;
-let lastModifiedSwcConfigTime;
+let appSwcConfig;
 BCp.initializeMeteorAppSwcrc = function () {
-  const hasSwcRc = fs.existsSync(`${getMeteorAppDir()}/.swcrc`);
-  const hasSwcJs = !hasSwcRc && fs.existsSync(`${getMeteorAppDir()}/swc.config.js`);
-  const hasSwcTs = !hasSwcRc && !hasSwcJs && fs.existsSync(`${getMeteorAppDir()}/swc.config.ts`);
-  if (!lastModifiedSwcConfig && !hasSwcRc && !hasSwcJs && !hasSwcTs) {
-    return;
-  }
-  const swcFile = hasSwcTs ? 'swc.config.ts' : hasSwcJs ? 'swc.config.js' : '.swcrc';
-  const filePath = `${getMeteorAppDir()}/${swcFile}`;
-  const fileStats = fs.statSync(filePath);
-  const fileModTime = fileStats?.mtime?.getTime();
+  const root = getMeteorAppDir();
+  for (const file of ['.swcrc', 'swc.config.js', 'swc.config.ts']) {
+    const filePath = path.join(root, file);
+    const stats = fs.statSync(filePath, { throwIfNoEntry: false });
+    if (!stats) continue;
 
-  let currentLastModifiedConfigTime;
-  if (hasSwcJs || hasSwcTs) {
-    // For dynamic JS/TS files, first get the resolved configuration
-    const resolvedConfig = lastModifiedSwcConfigTime?.includes(`${fileModTime}`)
-      ? lastModifiedSwcConfig || getMeteorAppSwcrc(swcFile)
-      : getMeteorAppSwcrc(swcFile);
-    // Calculate a hash of the resolved configuration to detect changes
-    const contentHash = crypto
-      .createHash('sha256')
-      .update(JSON.stringify(resolvedConfig))
+    // A watch rebuild can select a different file even at the same mtime.
+    // Resolve a dynamic configuration only once per revision.
+    const revision = `${filePath}:${stats.mtimeMs}:${stats.ctimeMs}:${stats.size}`;
+    if (appSwcConfig?.revision === revision) return appSwcConfig.options;
+    const options = getMeteorAppSwcrc(file);
+    const key = crypto.createHash('sha256')
+      .update(JSON.stringify([revision, options]))
       .digest('hex');
-    // Combine file modification time and content hash to create a unique identifier
-    currentLastModifiedConfigTime = `${fileModTime}-${contentHash}`;
-    // Store the resolved configuration
-    lastModifiedSwcConfig = resolvedConfig;
-  } else {
-    // For static JSON files, just use the file modification time
-    currentLastModifiedConfigTime = fileModTime;
+    appSwcConfig = { revision, options, key };
+    this._swcIncompatible = Object.create(null);
+    if (this.isVerbose()) logConfigBlock('SWC Custom Config', options);
+    return options;
   }
 
-  if (currentLastModifiedConfigTime !== lastModifiedSwcConfigTime) {
-    lastModifiedSwcConfigTime = currentLastModifiedConfigTime;
-    lastModifiedSwcConfig = getMeteorAppSwcrc(swcFile);
-
-    if (this.isVerbose()) {
-      logConfigBlock('SWC Custom Config', lastModifiedSwcConfig);
-    }
-
-    this._swcIncompatible = {};
+  // The last control was removed. Use the original unconfigured cache key.
+  if (appSwcConfig) {
+    appSwcConfig = undefined;
+    this._swcIncompatible = Object.create(null);
   }
-  return lastModifiedSwcConfig;
 };
 
 // Helper function to check if @swc/helpers is available
@@ -430,8 +412,8 @@ BCp.processOneFileForTarget = function (inputFile, source) {
       };
 
       // Merge with app-level SWC config
-      if (lastModifiedSwcConfig) {
-        swcOptions = deepMerge(swcOptions, lastModifiedSwcConfig, [
+      if (appSwcConfig?.options) {
+        swcOptions = deepMerge(swcOptions, appSwcConfig.options, [
           'jsc.target',
           'env.targets',
           'module.type',
@@ -495,7 +477,7 @@ BCp.processOneFileForTarget = function (inputFile, source) {
 
         const cacheKey = [
           toBeAdded.hash,
-          lastModifiedSwcConfigTime,
+          appSwcConfig?.key,
           swcTarget,
           hasSwcHelpersAvailable,
         ]
@@ -1119,12 +1101,10 @@ function getMeteorAppPackageJson() {
   );
 }
 
-function getMeteorAppSwcrc(file = '.swcrc') {
+function getMeteorAppSwcrc(file) {
+  let content = fs.readFileSync(path.join(getMeteorAppDir(), file), 'utf-8');
   try {
-    const filePath = `${getMeteorAppDir()}/${file}`;
     if (file.endsWith('.js') || file.endsWith('.ts')) {
-      let content = fs.readFileSync(filePath, 'utf-8');
-      
       if (file.endsWith('.ts')) {
         try {
           const swc = require('@meteorjs/swc-core');
@@ -1174,7 +1154,7 @@ function getMeteorAppSwcrc(file = '.swcrc') {
       return result && result.__esModule && result.default ? result.default : result;
     } else {
       // For .swcrc and other JSON files, parse as JSON
-      return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      return JSON.parse(content);
     }
   } catch (e) {
     console.error(`Error parsing ${file} file`, e);
