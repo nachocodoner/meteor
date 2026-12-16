@@ -163,10 +163,11 @@ export class CompilerPluginProcessor {
     if (global.currentCommand?.name === 'build' && self.buildMode === 'production' &&
         archinfo.matches(self.arch, 'os') && self.unibuilds.some(u => !u.pkg.name)) {
       const { getMeteorConfig } = require('../tool-env/meteor-config');
-      const pilot = getMeteorConfig()?.modern?.rspackPackages;
-      if (pilot) {
-        const { tryRspackPackages } = require('./rspack-package-pilot');
-        await tryRspackPackages(sourceBatches, pilot, self);
+      const { rspackPackages, rspackServerEntry } = getMeteorConfig()?.modern || {};
+      if (rspackPackages || rspackServerEntry) {
+        const { tryRspackPackages, tryRspackServerEntry } = require('./rspack-package-pilot');
+        if (rspackPackages) await tryRspackPackages(sourceBatches, rspackPackages, self);
+        if (rspackServerEntry) tryRspackServerEntry(sourceBatches, rspackServerEntry);
       }
     }
 

@@ -30,6 +30,9 @@ const normalizeDefaults = (r = false) => Object.fromEntries(
 
 function normalizeModernConfig(r = false) {
   const config = normalizeDefaults(r);
+  if (r?.rspackServerEntry === 'shadow' || r?.rspackServerEntry === 'auto') {
+    config.rspackServerEntry = r.rspackServerEntry;
+  }
   const pilot = r?.rspackPackages;
   if ((pilot?.mode === 'shadow' || pilot?.mode === 'auto') &&
       Array.isArray(pilot.include) && pilot.include.length &&
