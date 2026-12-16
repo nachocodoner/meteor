@@ -23,6 +23,7 @@ const {
 
 const {
   getMeteorAppDir,
+  getMeteorAppConfig,
   isMeteorAppTest,
   isMeteorAppTestFullApp,
   isMeteorAppDevelopment,
@@ -438,6 +439,12 @@ export function getRspackEnv({ isClient, isServer, arch, isTest: inIsTest, isTes
   const configPath = getConfigFilePath();
   const projectConfigPath = getCustomConfigFilePath();
 
+  // Only the ESM deployment loader can start native application chunks.
+  // Don't select them for deploy, development, tests or a conventional build.
+  const command = Package?.meteor?.global?.currentCommand;
+  const serverModules = isServer && !isTestLike && command?.name === 'build' &&
+    command.options?.format === 'esm' && !command.options.debug &&
+    getMeteorAppConfig()?.modern?.rspackServerModules === true;
   const pairs = [
     ["isDevelopment", isMeteorAppDevelopment()],
     ["isProduction", isMeteorAppProduction()],
@@ -455,6 +462,7 @@ export function getRspackEnv({ isClient, isServer, arch, isTest: inIsTest, isTes
     ["isNative", isMeteorAppNative()],
     ["isClient", isClient],
     ["isServer", isServer],
+    ...(serverModules ? [["serverModules", true]] : []),
     ...(arch ? [["arch", arch], ["isLegacy", architectureEntry.isLegacy]] : []),
     [
       "entryPath",

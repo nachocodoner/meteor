@@ -9,6 +9,7 @@ const { getMeteorAppSwcConfig } = require('./lib/swc.js');
 const HtmlRspackPlugin = require('./plugins/HtmlRspackPlugin.js');
 const { RequireExternalsPlugin } = require('./plugins/RequireExtenalsPlugin.js');
 const { AssetExternalsPlugin } = require('./plugins/AssetExternalsPlugin.js');
+const { ServerModulesPlugin, sourceURL, supportsServerModules } = require('./plugins/ServerModulesPlugin.js');
 const { MeteorRspackOutputPlugin, extractDelegatedExtensions } = require('./plugins/MeteorRspackOutputPlugin.js');
 const { generateEagerTestFile } = require("./lib/test.js");
 const { getMeteorIgnoreEntries, createIgnoreGlobConfig } = require("./lib/ignore");
@@ -400,10 +401,11 @@ module.exports = async function (inMeteor = {}, argv = {}) {
 
   // Determine output points
   const outputFilename = Meteor.outputFilename;
+  const serverModules = isProd && supportsServerModules(Meteor, nextUserConfig, nextOverrideConfig);
 
   cacheStrategy = createCacheStrategy(
     mode,
-    arch || (Meteor.isClient && "client") || "server",
+    arch || (Meteor.isClient && "client") || (serverModules ? "server-esm" : "server"),
     // buildContext must be passed here too: this reassignment is the
     // effective cache strategy, and omitting it made the cache directory
     // collide across build contexts (e.g. custom METEOR_LOCAL_DIR setups).
@@ -844,6 +846,23 @@ module.exports = async function (inMeteor = {}, argv = {}) {
     ...lazyCompilationConfig,
     ...loggingConfig,
   };
+
+  if (serverModules) {
+    const bridge = serverConfig.output.filename();
+    serverConfig.experiments = { outputModule: true };
+    serverConfig.devtool = "source-map";
+    serverConfig.module.parser.javascript.dynamicImportMode = "lazy";
+    Object.assign(serverConfig.output, {
+      module: true,
+      filename: `${chunksContext}/server.mjs`,
+      chunkFilename: `${chunksContext}/[id].[contenthash].mjs`,
+      chunkFormat: "module",
+      chunkLoading: "import",
+      library: { type: "module" },
+      devtoolModuleFilenameTemplate: sourceURL,
+    });
+    serverConfig.plugins.push(new ServerModulesPlugin(bridge, chunksContext));
+  }
 
   // Establish Angular overrides to ensure proper integration
   const angularExpandConfig = isAngularEnabled

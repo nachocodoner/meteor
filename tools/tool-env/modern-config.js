@@ -30,6 +30,9 @@ const normalizeDefaults = (r = false) => Object.fromEntries(
 
 function normalizeModernConfig(r = false) {
   const config = normalizeDefaults(r);
+  if (config.transpiler === true && r?.rspackServerModules === true) {
+    config.rspackServerModules = true;
+  }
   if (r?.rspackServerEntry === 'shadow' || r?.rspackServerEntry === 'auto') {
     config.rspackServerEntry = r.rspackServerEntry;
   }
