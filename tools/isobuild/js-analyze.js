@@ -1,17 +1,10 @@
-import { parse } from '@meteorjs/babel';
+import { createRequire } from 'node:module';
 import { analyze as analyzeScope } from 'escope';
 import LRUCache from "lru-cache";
 import { Profile } from '../tool-env/profile';
-import Visitor from "@meteorjs/reify/lib/visitor.js";
-import { findPossibleIndexes } from "@meteorjs/reify/lib/utils.js";
 import acorn from 'acorn';
 
-const hasOwn = Object.prototype.hasOwnProperty;
-const objToStr = Object.prototype.toString
-
-function isRegExp(value) {
-  return value && objToStr.call(value) === "[object RegExp]";
-}
+let babelParse;
 
 var AST_CACHE = new LRUCache({
   max: Math.pow(2, 12),
@@ -42,7 +35,14 @@ function tryToParse(source, hash) {
           checkPrivateFields: false,
         });
       } catch (error) {
-        ast = parse(source, {
+        // Use the same parser as @meteorjs/babel, even with a nested install.
+        // Its compiler entry point also installs the Reify runtime. Analysis
+        // supplies all its own parser options and needs neither of those.
+        if (!babelParse) {
+          const fromBabel = createRequire(require.resolve('@meteorjs/babel'));
+          babelParse = fromBabel('@babel/parser').parse;
+        }
+        ast = babelParse(source, {
           strictMode: false,
           sourceType: 'module',
           allowImportExportEverywhere: true,
@@ -74,9 +74,7 @@ function tryToParse(source, hash) {
 
 /**
  * The `findImportedModuleIdentifiers` function takes a string of module
- * source code and returns a map from imported module identifiers to AST
- * nodes. The keys of this map are used in ./import-scanner.ts to traverse
- * the module dependency graph. The AST nodes are generally ignored.
+ * source code and returns the dependency flags used by ./import-scanner.ts.
  *
  * The implementation uses a regular expression to scan quickly for
  * possible locations of certain tokens (`require`, `import`, `export`),
@@ -87,166 +85,102 @@ function tryToParse(source, hash) {
  * function call, or an `import` or `export` statement).
  */
 export function findImportedModuleIdentifiers(source, hash) {
-  const possibleIndexes = findPossibleIndexes(source, [
-    "require",
-    "import",
-    "export",
-    "dynamicImport",
-    "link",
-  ]);
+  const tokens = /\b(?:require|import|export|dynamicImport|link)\b/g;
+  const possibleIndexes = [];
+  let match;
+  while ((match = tokens.exec(source))) {
+    possibleIndexes.push(match.index);
+  }
 
   if (possibleIndexes.length === 0) {
     return {};
   }
 
   const ast = tryToParse(source, hash);
-  Profile.time('findImportedModuleIdentifiersVisitor', () => {
-    importedIdentifierVisitor.visit(ast, source, possibleIndexes);
-  });
-
-  return importedIdentifierVisitor.identifiers;
+  return Profile.time('findImportedModuleIdentifiersVisitor', () =>
+    collectImports(ast, possibleIndexes));
 }
 
-const importedIdentifierVisitor = new (class extends Visitor {
-  reset(rootPath, code, possibleIndexes) {
-    this.requireIsBound = false;
-    this.identifiers = Object.create(null);
+function collectImports(ast, indexes) {
+  const identifiers = Object.create(null);
 
-    // Defining this.possibleIndexes causes the Visitor to ignore any
-    // subtrees of the AST that do not contain any indexes of identifiers
-    // that we care about. Note that findPossibleIndexes uses a RegExp to
-    // scan for the given identifiers, so there may be false positives,
-    // but that's fine because it just means scanning more of the AST.
-    this.possibleIndexes = possibleIndexes;
-  }
-
-  addIdentifier(id, type, dynamic) {
-    const entry = hasOwn.call(this.identifiers, id)
-      ? this.identifiers[id]
-      : this.identifiers[id] = {
-          possiblySpurious: true,
-          dynamic: !! dynamic
-        };
-
-    if (! dynamic) {
-      entry.dynamic = false;
-    }
-
-    if (type === "require") {
-      // If the identifier comes from a require call, but require is not a
-      // free variable, then this dependency might be spurious.
-      entry.possiblySpurious =
-        entry.possiblySpurious && this.requireIsBound;
+  function record(id, dynamic = false, possiblySpurious = false) {
+    // A single static or unshadowed use wins, regardless of traversal order.
+    const entry = identifiers[id];
+    if (entry) {
+      if (!dynamic) entry.dynamic = false;
+      if (!possiblySpurious) entry.possiblySpurious = false;
     } else {
-      // The import keyword can't be shadowed, so any dependencies
-      // registered by import statements should be trusted absolutely.
-      entry.possiblySpurious = false;
+      identifiers[id] = { possiblySpurious, dynamic };
     }
   }
 
-  visitFunctionExpression(path) {
-    return this._functionParamRequireHelper(path);
-  }
-
-  visitFunctionDeclaration(path) {
-    return this._functionParamRequireHelper(path);
-  }
-
-  visitArrowFunctionExpression(path) {
-    return this._functionParamRequireHelper(path);
-  }
-
-  _functionParamRequireHelper(path) {
-    const node = path.getValue();
-    if (node.params.some(param => isIdWithName(param, "require"))) {
-      const { requireIsBound } = this;
-      this.requireIsBound = true;
-      this.visitChildren(path);
-      this.requireIsBound = requireIsBound;
-    } else {
-      this.visitChildren(path);
-    }
-  }
-
-  visitCallExpression(path) {
-    const node = path.getValue();
-    const args = node.arguments;
-    const argc = args.length;
-    const firstArg = args[0];
-
-    this.visitChildren(path);
-
-    if (! isStringLiteral(firstArg)) {
+  function visit(node, requireIsBound, first) {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child, requireIsBound, first);
       return;
     }
+    if (typeof node.type !== 'string') return;
 
-    if (isIdWithName(node.callee, "require")) {
-      this.addIdentifier(firstArg.value, "require");
-
-    } else if (node.callee.type === "Import" ||
-               isIdWithName(node.callee, "import")) {
-      this.addIdentifier(firstArg.value, "import", true);
-
-    } else if (node.callee.type === "MemberExpression" &&
-               // The Reify compiler sometimes renames references to the
-               // CommonJS module object for hygienic purposes, but it
-               // always does so by appending additional numbers.
-               isIdWithName(node.callee.object, /^module\d*$/)) {
-      const propertyName =
-        isPropertyWithName(node.callee.property, "link") ||
-        isPropertyWithName(node.callee.property, "dynamicImport");
-
-      if (propertyName) {
-        this.addIdentifier(
-          firstArg.value,
-          "import",
-          propertyName === "dynamicImport"
-        );
+    switch (node.type) {
+      case 'ImportDeclaration':
+      case 'ExportNamedDeclaration':
+      case 'ExportAllDeclaration':
+        if (isStringLiteral(node.source)) record(node.source.value);
+        return;
+      case 'FunctionExpression':
+      case 'FunctionDeclaration':
+      case 'ArrowFunctionExpression':
+        // A require parameter may be an unrelated loader. Carry this flag
+        // down into closures, but never into a sibling function.
+        requireIsBound ||= node.params.some(param => isIdWithName(param, 'require'));
+        break;
+      case 'CallExpression':
+      case 'Program':
+      case 'File':
+        break;
+      default: {
+        // Find the first possible token in this subtree. Sibling ranges can
+        // overlap or be out of order, so only inherit the parent's lower bound.
+        let end = indexes.length;
+        while (first < end && indexes[first] < node.start) {
+          const mid = (first + end) >>> 1;
+          if (indexes[mid] < node.start) first = mid + 1;
+          else end = mid;
+        }
+        if (first === indexes.length || indexes[first] > node.end) return;
       }
     }
-  }
 
-  visitImportDeclaration(path) {
-    return this._importExportSourceHelper(path);
-  }
+    for (const key of Object.keys(node)) {
+      if (key !== 'loc' && key[0] !== '_' && typeof node[key] === 'object') {
+        visit(node[key], requireIsBound, first);
+      }
+    }
 
-  visitExportAllDeclaration(path) {
-    return this._importExportSourceHelper(path);
-  }
-
-  visitExportNamedDeclaration(path) {
-    return this._importExportSourceHelper(path);
-  }
-
-  _importExportSourceHelper(path) {
-    const node = path.getValue();
-    // The .source of an ImportDeclaration or Export{Named,All}Declaration
-    // is always a string-valued Literal node, if not null.
-    if (isStringLiteral(node.source)) {
-      this.addIdentifier(
-        node.source.value,
-        "import",
-        false
-      );
+    // ImportScanner observes insertion order. Nested calls come first.
+    if (node.type !== 'CallExpression') return;
+    const { callee, arguments: [arg] } = node;
+    if (!isStringLiteral(arg)) return;
+    if (isIdWithName(callee, 'require')) {
+      record(arg.value, false, requireIsBound);
+    } else if (callee.type === 'Import' || isIdWithName(callee, 'import')) {
+      record(arg.value, true);
+    } else if (callee.type === 'MemberExpression' &&
+               callee.object.type === 'Identifier' && /^module\d*$/.test(callee.object.name)) {
+      // Older Isopacks can use a numbered Reify module alias.
+      if (isPropertyWithName(callee.property, 'link')) record(arg.value);
+      if (isPropertyWithName(callee.property, 'dynamicImport')) record(arg.value, true);
     }
   }
-});
+
+  visit(ast, false, 0);
+  return identifiers;
+}
 
 function isIdWithName(node, name) {
-  if (! node ||
-      node.type !== "Identifier") {
-    return false;
-  }
-
-  if (typeof name === "string") {
-    return node.name === name;
-  }
-
-  if (isRegExp(name)) {
-    return name.test(node.name);
-  }
-
-  return false;
+  return node?.type === 'Identifier' && node.name === name;
 }
 
 function isStringLiteral(node) {

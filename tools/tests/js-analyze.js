@@ -1,5 +1,36 @@
 import selftest from '../tool-testing/selftest.js';
-import { findAssignedGlobals } from '../isobuild/js-analyze.js';
+import { findAssignedGlobals, findImportedModuleIdentifiers } from '../isobuild/js-analyze.js';
+
+selftest.define('import discovery preserves loader scope and dependency order', async () => {
+  const imports = findImportedModuleIdentifiers(`
+    function wrapped(require) {
+      return () => [require("local"), require("also-free")];
+    }
+    module1["dynamicImport"]("both");
+    require("also-free");
+    require("outer", module2.link("nested"));
+    import "both";
+    module.dynamicImport("lazy");
+    export { value } from "exported";
+    require("__proto__");
+    other.link("ignored");
+    // require("not-a-dependency")
+  `);
+  await selftest.expectEqual(Object.keys(imports), [
+    "local", "also-free", "both", "nested", "outer", "lazy", "exported", "__proto__",
+  ]);
+  await selftest.expectEqual(imports.local, { possiblySpurious: true, dynamic: false });
+  await selftest.expectEqual(imports.lazy, { possiblySpurious: false, dynamic: true });
+  for (const id of ["also-free", "both", "nested", "outer", "exported", "__proto__"]) {
+    await selftest.expectEqual(imports[id], { possiblySpurious: false, dynamic: false });
+  }
+
+  // Decorators exercise the Babel parser fallback rather than Acorn.
+  const decorated = findImportedModuleIdentifiers(
+    '@sealed class Example { read() { return require("decorated"); } }'
+  );
+  await selftest.expectEqual(Object.keys(decorated), ["decorated"]);
+});
 
 selftest.define('findAssignedGlobals', () => {
   function run(source, expected) {
