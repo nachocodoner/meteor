@@ -171,3 +171,70 @@ selftest.define("build --format=esm bundle boots and resolves Npm.require in a n
   await run.match("NPM_DEP_OK --x");
   await run.stop();
 });
+
+selftest.define("build --format=esm keeps package scope after startup and rejects conflicting mains", async function () {
+  const s = new Sandbox();
+  await s.init();
+  await s.createApp("myapp", "esm-format-npm-dep");
+  s.cd("myapp");
+  s.append(".meteor/packages", "\necmascript\n");
+  s.mkdir("private");
+  s.write("private/same.txt", "app");
+  // Both virtual require IDs end in left-pad/index.js. Dropping the owner
+  // would silently select this copy even when the caller belongs to a package.
+  s.mkdir("node_modules/left-pad");
+  s.write("node_modules/left-pad/package.json", JSON.stringify({
+    name: "left-pad", version: "9.0.0", main: "index.js",
+  }));
+  s.write("node_modules/left-pad/index.js", "module.exports = () => 'app-pad';");
+  s.mkdir("server");
+  s.write("server/main.js", `
+    Meteor.startup(async () => {
+      console.log("APP " + await Assets.getTextAsync("same.txt"));
+      console.log(require("left-pad")());
+      await globalThis.readPackage("called by app");
+      if (process.env.EXTRA_MAIN) globalThis.main = () => 0;
+    });
+  `);
+  const pkg = "packages/test-npm-dep";
+  s.write(`${pkg}/same.txt`, "package");
+  s.write(`${pkg}/package.js`, s.read(`${pkg}/package.js`).replace(
+    "api.mainModule", `api.use("ecmascript", "server");
+  api.addAssets("same.txt", "server");
+  api.mainModule`
+  ));
+  s.append(`${pkg}/server.js`, `
+    globalThis.readPackage = async function (when) {
+      const text = await Assets.getTextAsync("same.txt");
+      const pad = Npm.require("left-pad");
+      if (pad !== leftPad || pad !== require("left-pad")) {
+        throw new Error("Changed package dependency");
+      }
+      console.log(when + ": " + pad(text, 9, "-"));
+    };
+    Meteor.startup(() => globalThis.readPackage("startup"));
+  `);
+
+  const build = s.run("build", "--format=esm", "--server-only", "--directory", "../esm-build");
+  build.waitSecs(180);
+  await build.expectExit(0);
+  const bundle = files.pathJoin(s.home, "esm-build", "bundle");
+  const server = files.pathJoin(bundle, "programs", "server");
+  selftest.expectTrue(files.exists(files.pathJoin(server, "package.json")));
+  const install = s.run("npm", "--prefix", files.convertToOSPath(server), "install");
+  install.waitSecs(120);
+  await install.expectExit(0);
+
+  const port = randomPort();
+  const run = new Run(files.convertToStandardPath(process.execPath), {
+    args: [files.convertToOSPath(files.pathJoin(bundle, "index.mjs"))],
+    env: { PORT: String(port), ROOT_URL: `http://localhost:${port}`, EXTRA_MAIN: "1" },
+  });
+  run.waitSecs(60);
+  await run.match("startup: --package");
+  await run.match("APP app");
+  await run.match("app-pad");
+  await run.match("called by app: --package");
+  await run.matchErr("Program has more than one main() function?");
+  await run.expectExit(1);
+});
