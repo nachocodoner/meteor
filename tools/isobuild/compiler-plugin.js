@@ -165,8 +165,8 @@ export class CompilerPluginProcessor {
       const { getMeteorConfig } = require('../tool-env/meteor-config');
       const pilot = getMeteorConfig()?.modern?.rspackPackages;
       if (pilot) {
-        const { tryRspackPackage } = require('./rspack-package-pilot');
-        await tryRspackPackage(sourceBatches, pilot, self.sourceRoot);
+        const { tryRspackPackages } = require('./rspack-package-pilot');
+        await tryRspackPackages(sourceBatches, pilot, self);
       }
     }
 
