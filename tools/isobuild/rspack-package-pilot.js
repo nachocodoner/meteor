@@ -35,13 +35,35 @@ const reviewed = new Map([
     ],
     digest: '50b682006c5f688cf581e8fb648881dd698a2c9da09303cb280520c2ca3fd228',
   }],
+  ['reload-safetybelt', {
+    version: '2.0.0',
+    dependencies: ['meteor', 'ecmascript', 'webapp'],
+    exports: [],
+    imports: { WebAppInternals: 'webapp' },
+    // One eager addFiles entry with no public exports. Its asset remains
+    // owned by Meteor and is read asynchronously by the original code.
+    asyncEager: true,
+    sources: [
+      ['reload-safety-belt.js', '98d9a95a891125f412d32fea0c5ea0c525c6f3e2717c35fa6aef0123db36e45e'],
+    ],
+    digest: '39cd7f40b8678cc08c0e113414731d03dfdd7e406a437210547b07b1befdee32',
+  }],
 ]);
 
 function fallback(name, reason) {
   Console.info(`[rspackPackages] ${name}: Meteor (${reason})`);
 }
 
-function planPackage(batch, spec) {
+function supportsAsyncEntries(runtime) {
+  // An old core-runtime silently proceeds to the next package. Until the
+  // queue protocol has a released version, verify the selected source.
+  const slot = runtime?.resourceSlots.find(s => s.inputResource.path === 'load-js-image.js');
+  return slot && !slot.sourceProcessor && slot.inputResource.type === 'source' &&
+    createHash('sha256').update(slot.inputResource.data).digest('hex') ===
+      '170fcd8718247cd3599f7aadb6908b2e6c4eacb4424043f6bb76d7af6f258fb2';
+}
+
+function planPackage(batch, spec, runtime) {
   const { unibuild: u, resourceSlots } = batch;
   const { name, version } = u.pkg;
   if (u.kind !== 'main' || version !== spec.version || !batch.useMeteorInstall ||
@@ -57,14 +79,19 @@ function planPackage(batch, spec) {
   if (entries.size !== resourceSlots.length || entries.has(internal)) {
     return fallback(name, 'ambiguous resource paths');
   }
+  if (spec.asyncEager && (!supportsAsyncEntries(runtime) ||
+      entries.get('safetybelt.js')?.inputResource.type !== 'asset')) {
+    return fallback(name, 'unsupported async queue or missing asset');
+  }
   const inputs = new Map();
   for (const [file, digest] of spec.sources) {
     const slot = entries.get(file);
     const resource = slot?.inputResource;
-    const main = inputs.size === 0;
+    const eager = inputs.size === 0;
+    const main = eager && !spec.asyncEager;
     if (slot?.sourceProcessor?.isopack.name !== 'ecmascript' ||
         resource.type !== 'source' || resource.extension !== 'js' ||
-        !!resource.fileOptions?.mainModule !== main || resource.fileOptions?.lazy !== !main ||
+        !!resource.fileOptions?.mainModule !== main || resource.fileOptions?.lazy !== !eager ||
         resource.fileOptions.bare ||
         createHash('sha256').update(resource.data).digest('hex') !== digest) {
       return fallback(name, `unsupported input ${file}`);
@@ -99,7 +126,9 @@ function install({ slots, spec }, { data, sourceMap }) {
   for (const [index, slot] of slots.entries()) {
     const key = index === 0 ? 'main' : 'helper';
     const wrapper = slot.addJavaScript({
-      data: `module.exports = require("./${internal}").${key};\n`,
+      data: spec.asyncEager
+        ? `Package["core-runtime"]._awaitModule(module, require("./${internal}"));\n`
+        : `module.exports = require("./${internal}").${key};\n`,
     });
     wrapper.deps = { [`./${internal}`]: { dynamic: false, possiblySpurious: false } };
     slot.sourceProcessor = null;
@@ -114,7 +143,7 @@ export async function tryRspackPackages(batches, { include, mode }, processor) {
     else if (!byName.has(name)) fallback(name, 'not in this target');
     else if (!byName.has('rspack')) fallback(name, 'no Rspack integration');
     else {
-      const plan = planPackage(byName.get(name), reviewed.get(name));
+      const plan = planPackage(byName.get(name), reviewed.get(name), byName.get('core-runtime'));
       if (plan) plans.push(plan);
     }
   }

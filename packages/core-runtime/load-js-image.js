@@ -7,6 +7,18 @@
 
 var hasOwn = Object.prototype.hasOwnProperty;
 
+// Only an explicitly registered eager entry can ask the queue to wait.
+// CommonJS modules may export ordinary promises and objects with a `then`
+// method. Neither should delay startup. Allocate only on the opt-in path.
+var awaitingModules;
+function awaitModule(module, ready) {
+  if (!awaitingModules) awaitingModules = new WeakMap();
+  // Give each module its own token even if two entries share a dependency.
+  var pending = new Promise(function (resolve) { resolve(ready); });
+  awaitingModules.set(pending, module);
+  module.exports = pending;
+}
+
 var pending = [];
 function queue(name, runImage) {
   pending.push({name: name, runImage: runImage});
@@ -48,12 +60,12 @@ function runEagerModules(config, callback) {
 
   var index = -1;
   var mainExports = {};
-  var mainModuleAsync = false;
+  var reifyMainAsync = false;
 
   function evaluateNextModule() {
     index += 1;
     if (index === config.eagerModulePaths.length) {
-      if (mainModuleAsync) {
+      if (reifyMainAsync) {
         // Now that the package has loaded, mark the main module as sync
         // This allows other packages and the app to `require` the package
         // and for it to work the same, regardless of if it uses TLA or not
@@ -67,14 +79,18 @@ function runEagerModules(config, callback) {
 
     var path = config.eagerModulePaths[index];
     var exports = config.require(path);
-    if (checkAsyncModule(exports)) {
-      if (path === config.mainModulePath) {
-        mainModuleAsync = true;
+    var awaiting = awaitingModules && awaitingModules.get(exports);
+    if (awaiting || checkAsyncModule(exports)) {
+      if (!awaiting && path === config.mainModulePath) {
+        reifyMainAsync = true;
       }
 
       // Is an async module
       exports.then(function (exports) {
         if (path === config.mainModulePath) {
+          // Later synchronous imports and Package must see the same object.
+          // An async non-main module stays awaitable, as on the legacy path.
+          if (awaiting) awaiting.exports = exports;
           mainExports = exports;
         }
         evaluateNextModule();
@@ -141,5 +157,6 @@ function waitUntilAllLoaded() {
 // these will never be globals in packages or apps that depend on core-runtime
 Package['core-runtime'] = {
   queue: queue,
+  _awaitModule: awaitModule,
   waitUntilAllLoaded: waitUntilAllLoaded
 };
