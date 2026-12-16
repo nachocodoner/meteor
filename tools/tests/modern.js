@@ -656,6 +656,35 @@ selftest.define("modern build stack - test swc minifier", async function () {
   });
 });
 
+selftest.define("modern build stack - report nested module sizes in both browser programs", async () => {
+  const assert = require("node:assert/strict");
+  const s = new Sandbox();
+  await s.init();
+  await s.createApp("app", "modern");
+  s.cd("app");
+  s.set("DISABLE_CLIENT_STATS", "false");
+  s.set("METEOR_MODERN", "true");
+  s.write("client/main.js", 'import { message } from "./nested.js"; console.log(message);');
+  s.write("client/nested.js", 'export const message = "café";');
+
+  const build = s.run("build", "--directory", "../out");
+  build.waitSecs(buildWaitSecs);
+  await build.expectExit(0);
+  for (const arch of ["web.browser", "web.browser.legacy"]) {
+    const dir = files.pathJoin(s.home, "out", "bundle", "programs", arch);
+    const { manifest } = files.readJSONOrNull(files.pathJoin(dir, "program.json"));
+    const entry = manifest.find(item => item.path.endsWith(".stats.json"));
+    assert.ok(entry, arch);
+    const stats = files.readJSONOrNull(files.pathJoin(dir, entry.path));
+    const js = entry.path.replace(/\.stats\.json$/, ".js");
+    assert.equal(stats.totalMinifiedBytes, files.readFile(files.pathJoin(dir, js)).length);
+    const [bytes, tree] = stats.minifiedBytesByPackage["app/app.js"];
+    const main = tree.client["main.js"];
+    const nested = tree.client["nested.js"];
+    assert.ok(main > 0 && nested > 0 && main + nested < bytes, arch);
+  }
+});
+
 selftest.define("modern build stack - enable build", async function () {
   await withEnv({ METEOR_MODERN: '' }, async () => {
     const s = new Sandbox();

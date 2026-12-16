@@ -1,8 +1,5 @@
-import Visitor from "@meteorjs/reify/lib/visitor.js";
-import { findPossibleIndexes } from "@meteorjs/reify/lib/utils.js";
 import { Babel } from "meteor/babel-compiler";
-import acorn from"acorn";
-
+import acorn from "acorn";
 
 // This RegExp will be used to scan the source for calls to meteorInstall,
 // taking into consideration that the function name may have been mangled
@@ -24,6 +21,7 @@ const meteorInstallRegExp = new RegExp([
 export function extractModuleSizesTree(source) {
   const match = meteorInstallRegExp.exec(source);
   if (match) {
+    let ast;
     try {
       ast = acorn.parse(source, {
         ecmaVersion: 'latest',
@@ -34,62 +32,70 @@ export function extractModuleSizesTree(source) {
         allowHashBang: true,
         checkPrivateFields: false
       });
-    }
-    catch(e){
-      console.log(`Error while parsing with acorn. Falling back to babel minifier. ${e}`);
+    } catch (e) {
+      if (!(e instanceof SyntaxError)) throw e;
+      console.log(`Error while parsing with acorn. Falling back to babel parser. ${e}`);
       ast = Babel.parse(source);
     }
-    
-    let meteorInstallName = "meteorInstall";
-    // The minifier may have renamed meteorInstall to something shorter.
-    match.some((name, i) => (i > 0 && (meteorInstallName = name)));
-    meteorInstallVisitor.visit(ast, meteorInstallName, source);
-    return meteorInstallVisitor.tree;
+    return moduleSizes(ast, match.slice(1).find(Boolean), source);
   }
 }
 
-const meteorInstallVisitor = new (class extends Visitor {
-  reset(root, meteorInstallName, source) {
-    this.name = meteorInstallName;
-    this.source = source;
-    this.tree = Object.create(null);
-    // Optimization to abandon entire subtrees of the AST that contain
-    // nothing like the meteorInstall identifier we're looking for.
-    this.possibleIndexes = findPossibleIndexes(source, [
-      meteorInstallName,
-    ]);
+function moduleSizes(ast, name, source) {
+  const tree = Object.create(null);
+  // The capture is either meteorInstall or a minified word. Scan once,
+  // rather than searching overlapping source ranges for every AST node.
+  const candidates = source.matchAll(new RegExp(`\\b${name}\\b`, "g"));
+  const indexes = Array.from(candidates, match => match.index);
+
+  function measure(expr, branch) {
+    if (expr.type !== "ObjectExpression") {
+      return Buffer.byteLength(source.slice(expr.start, expr.end));
+    }
+
+    branch = branch || Object.create(null);
+    for (const prop of expr.properties) {
+      const key = getKeyName(prop.key);
+      if (typeof key === "string") {
+        branch[key] = measure(prop.value, branch[key]);
+      }
+    }
+    return branch;
   }
 
-  visitCallExpression(path) {
-    const node = path.getValue();
-
-    if (hasIdWithName(node.callee, this.name)) {
-      const source = this.source;
-
-      function walk(tree, expr) {
-        if (expr.type !== "ObjectExpression") {
-          return Buffer.byteLength(source.slice(expr.start, expr.end));
-        }
-
-        tree = tree || Object.create(null);
-
-        expr.properties.forEach(prop => {
-          const keyName = getKeyName(prop.key);
-          if (typeof keyName === "string") {
-            tree[keyName] = walk(tree[keyName], prop.value);
-          }
-        });
-
-        return tree;
+  function visit(node, first) {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child, first);
+      return;
+    }
+    if (typeof node.type !== "string") return;
+    if (node.type === "CallExpression") {
+      if (hasIdWithName(node.callee, name)) {
+        // A module factory is one leaf, even if it calls meteorInstall.
+        measure(node.arguments[0], tree);
+        return;
       }
-
-      walk(this.tree, node.arguments[0]);
-
     } else {
-      this.visitChildren(path);
+      // Prune subtrees without a candidate, even for one-letter aliases.
+      let end = indexes.length;
+      while (first < end && indexes[first] < node.start) {
+        const mid = (first + end) >>> 1;
+        if (indexes[mid] < node.start) first = mid + 1;
+        else end = mid;
+      }
+      if (first === indexes.length || indexes[first] > node.end) return;
+    }
+    for (const key of Object.keys(node)) {
+      if (key !== "loc" && key[0] !== "_" && typeof node[key] === "object") {
+        visit(node[key], first);
+      }
     }
   }
-});
+
+  visit(ast, 0);
+  return tree;
+}
 
 function hasIdWithName(node, name) {
   switch (node && node.type) {

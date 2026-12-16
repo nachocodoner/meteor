@@ -18,7 +18,6 @@ Package.registerBuildPlugin({
     "@babel/runtime": "7.29.10",
     '@babel/parser': '7.22.7',
     'terser': '5.51.4',
-    '@meteorjs/reify': '0.25.4',
   },
   sources: [
     'plugin/minify-js.js',
