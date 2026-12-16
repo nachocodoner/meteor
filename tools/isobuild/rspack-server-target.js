@@ -59,6 +59,20 @@ const reviews = [
 
 // A local build plugin can change without a version bump. Fingerprint the
 // actual plugin images selected by Isobuild before bypassing either handler.
+function compilerDigest({ name, plugins }) {
+  const image = plugins?.[`compile-${name}`]?.os;
+  if (!image || Object.keys(plugins).length !== 1 ||
+      Object.keys(plugins[`compile-${name}`]).length !== 1) return null;
+  return digest(JSON.stringify(image.jsToLoad.map(item =>
+    [item.targetPath, digest(item.source)])));
+}
+
+export function reviewedEntryCompiler(provider) {
+  const id = compilerDigest(provider);
+  return provider.name === 'ecmascript' &&
+    (id === coldPlugins.ecmascript || id === cachedPlugins.ecmascript);
+}
+
 function knownPlugins(batches, profile) {
   const providers = new Set();
   for (const batch of batches) {
@@ -66,13 +80,8 @@ function knownPlugins(batches, profile) {
       if (slot.sourceProcessor) providers.add(slot.sourceProcessor.isopack);
     }
   }
-  return Array.from(providers).every(({ name, plugins }) => {
-    const image = plugins?.[`compile-${name}`]?.os;
-    return image && Object.keys(plugins).length === 1 &&
-      Object.keys(plugins[`compile-${name}`]).length === 1 &&
-      digest(JSON.stringify(image.jsToLoad.map(item =>
-        [item.targetPath, digest(item.source)]))) === profile[name];
-  });
+  return Array.from(providers).every(provider =>
+    compilerDigest(provider) === profile[provider.name]);
 }
 
 function matchesFile(root, path, expected) {

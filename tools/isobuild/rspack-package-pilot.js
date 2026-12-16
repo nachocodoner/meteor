@@ -63,33 +63,63 @@ function supportsAsyncEntries(runtime) {
       '170fcd8718247cd3599f7aadb6908b2e6c4eacb4424043f6bb76d7af6f258fb2';
 }
 
-// Only the generated production bridge is eligible. Keep the external
-// require declarations visible to ImportScanner and the Rspack bundle on
-// its normal path, including the independent source-map watch and hash.
-export function tryRspackServerEntry(batches, mode) {
+// A watch run must switch back even when only a compiler control changes.
+// Register missing files too, including controls under the generated path.
+function defaultEntryCompiler(input) {
+  const root = input.getSourceRoot();
+  const read = (dir, name) => input.readAndWatchFile(files.pathJoin(dir, name));
+  const pkg = read(root, 'package.json');
+  if (!pkg || JSON.parse(pkg).babel ||
+      read(root, 'swc.config.js') || read(root, 'swc.config.ts')) return false;
+  let dir = files.pathDirname(files.pathJoin(root, input.getPathInPackage()));
+  while (true) {
+    if (read(dir, '.babelrc') || read(dir, '.swcrc') || read(dir, 'tsconfig.json') ||
+        (dir !== root && read(dir, 'package.json'))) return false;
+    if (dir === root) return true;
+    const parent = files.pathDirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
+// Keep the external require declarations visible to ImportScanner. In
+// development Node loads the .cjs file directly; only the bridge is linked.
+export function tryRspackServerEntry(batches, mode, InputFile) {
   const { rspackBuildContext } = require('../tool-env/rspack');
-  const base = `${rspackBuildContext}/main-prod/`;
   const app = batches.find(b => !b.unibuild.pkg.name);
+  const development = app.processor.buildMode === 'development';
+  const base = `${rspackBuildContext}/${development ? 'main-dev' : 'main-prod'}/`;
   const runtime = batches.find(b => b.unibuild.pkg.name === 'core-runtime');
   const find = file => app.resourceSlots.find(s => s.inputResource.path === base + file);
   const entry = find('server-meteor.js');
-  const output = find('server-rspack.js');
   const skip = reason => Console.info(`[rspackServerEntry] Meteor (${reason})`);
   if (!batches.some(b => b.unibuild.pkg.name === 'rspack') ||
       !app.useMeteorInstall || !supportsAsyncEntries(runtime) ||
       entry?.sourceProcessor?.isopack.name !== 'ecmascript' ||
-      output?.sourceProcessor?.isopack.name !== 'ecmascript' ||
       !entry.inputResource.fileOptions?.mainModule ||
       entry.inputResource.fileOptions.lazy || entry.inputResource.fileOptions.bare) {
     return skip('unsupported entry or queue');
   }
+  let bundlePath;
+  if (development) {
+    const { reviewedEntryCompiler } = require('./rspack-server-target');
+    if (!/^[\w-][\w.-]*$/.test(rspackBuildContext) || !app.sourceRoot ||
+        entry.inputResource.sourceMap || entry.sourceProcessor.userPlugin?.afterLink ||
+        !reviewedEntryCompiler(entry.sourceProcessor.isopack) ||
+        !defaultEntryCompiler(new InputFile(entry))) {
+      return skip('unsupported development compiler or configuration');
+    }
+    bundlePath = join(files.convertToOSPath(app.sourceRoot), base, 'server-rspack.cjs');
+  } else if (find('server-rspack.js')?.sourceProcessor?.isopack.name !== 'ecmascript') {
+    return skip('unsupported production output');
+  }
   const { compileServerEntry } = require('./rspack-server-entry');
-  const result = compileServerEntry(entry.inputResource);
+  const result = compileServerEntry(entry.inputResource, bundlePath);
   if (!result) return skip('unrecognized bridge');
   if (mode === 'shadow') return skip('shadow match');
   entry.addJavaScript(result);
   entry.sourceProcessor = null;
-  Console.info('[rspackServerEntry] queued production server bundle');
+  Console.info(`[rspackServerEntry] queued ${app.processor.buildMode} server bundle`);
 }
 
 function planPackage(batch, spec, runtime) {

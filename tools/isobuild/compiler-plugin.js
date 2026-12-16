@@ -160,21 +160,28 @@ export class CompilerPluginProcessor {
       return [];
     }
 
-    if (global.currentCommand?.name === 'build' && self.buildMode === 'production' &&
-        archinfo.matches(self.arch, 'os') && self.unibuilds.some(u => !u.pkg.name)) {
+    const productionBuild = global.currentCommand?.name === 'build' && self.buildMode === 'production';
+    const developmentRun = global.currentCommand?.name === 'run' && self.buildMode === 'development';
+    if ((productionBuild || developmentRun) && archinfo.matches(self.arch, 'os') &&
+        self.unibuilds.some(u => !u.pkg.name)) {
       const { getMeteorConfig } = require('../tool-env/meteor-config');
-      const { rspackPackages, rspackServerEntry, rspackServerTarget } =
+      const { rspackPackages, rspackServerEntry, rspackServerTarget, transpiler } =
         getMeteorConfig()?.modern || {};
-      // The complete target and the mixed-package experiments are mutually
-      // exclusive. On a veto, run the ordinary plugins exactly once.
-      if (rspackServerTarget && serverFormat === 'esm') {
+      // Only a production build may replace package compilation. A complete
+      // target veto must run the ordinary plugins exactly once.
+      if (productionBuild && rspackServerTarget && serverFormat === 'esm') {
         const { tryServerTarget } = require('./rspack-server-target');
         self.serverOutput = tryServerTarget(sourceBatches, self, rspackServerTarget, InputFile);
         if (self.serverOutput) return sourceBatches;
-      } else if (rspackPackages || rspackServerEntry) {
-        const { tryRspackPackages, tryRspackServerEntry } = require('./rspack-package-pilot');
-        if (rspackPackages) await tryRspackPackages(sourceBatches, rspackPackages, self);
-        if (rspackServerEntry) tryRspackServerEntry(sourceBatches, rspackServerEntry);
+      } else {
+        if (productionBuild && rspackPackages) {
+          const { tryRspackPackages } = require('./rspack-package-pilot');
+          await tryRspackPackages(sourceBatches, rspackPackages, self);
+        }
+        if (rspackServerEntry && (productionBuild || transpiler === true)) {
+          const { tryRspackServerEntry } = require('./rspack-package-pilot');
+          tryRspackServerEntry(sourceBatches, rspackServerEntry, InputFile);
+        }
       }
     }
 

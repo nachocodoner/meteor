@@ -378,6 +378,8 @@ Minimal top-level await fixture.
 | What is covered | Phase |
 |----------------|-------|
 | `meteor run` waits for macrotask top-level await before running `Meteor.startup` hooks ([#14806](https://github.com/meteor/meteor/issues/14806)) | Run |
+| Opt-in development queue waits again after a watched edit, preserves Inspector breakpoints, steps and exceptions on reconnect, and returns to the ordinary compiler when a `.babelrc` appears | Run, server rebuild |
+| A rejected development dependency reports its original location once and prevents main and startup | Run once |
 | `meteor test --full-app --once` waits for macrotask top-level await before running server app tests | Test once |
 | The opt-in production queue waits for the installed Rspack entry and stops on rejection without replaying it | Build / boot |
 | Native server chunks load on demand, preserve Meteor package and asset scope, and reject once at the original source location | ESM build / boot |

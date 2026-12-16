@@ -8,15 +8,24 @@ import {
   killProcessByPort,
   restoreFiles,
   runMeteorApp,
+  runMeteorCommand,
   runMeteorTests,
   setupMeteorApp,
   snapshotFiles,
+  waitForMeteorOutput,
 } from './helpers';
+import { connectInspector, getInspectorWebSocketUrl } from './inspector';
+import { checkDebugging, sourcePosition } from './source-map-helpers';
 
 const { linkLocalRspack } = require('./scripts/link-rspack');
 
 describe('Regressions / tla /', () => {
   const port = 3145;
+  const inspectorPort = 9275;
+  const queueEnv = {
+    METEOR_MODERN: JSON.stringify({ rspackServerEntry: 'auto' }),
+    MONGO_URL: 'mongodb://127.0.0.1:27017/unused',
+  };
   let tempDir;
   let meteorProcess;
 
@@ -57,6 +66,115 @@ describe('Regressions / tla /', () => {
     expect(settledIndex).toBeGreaterThanOrEqual(0);
     expect(mainIndex).toBeGreaterThan(settledIndex);
     expect(startupIndex).toBeGreaterThan(mainIndex);
+  });
+
+  test('the development queue waits for the rebuilt server and respects compiler overrides', async () => {
+    const dep = path.join(tempDir, 'server/async-dep.js');
+    const babelrc = path.join(tempDir, '.babelrc');
+    const files = await snapshotFiles(tempDir, ['server/async-dep.js', '.babelrc']);
+    const linked = () => fs.readFile(
+      path.join(tempDir, '.meteor/local/build/programs/server/app/app.js'), 'utf8',
+    );
+    const inspect = async (contents) => {
+      const url = await getInspectorWebSocketUrl(inspectorPort);
+      const inspector = await connectInspector(url);
+      try {
+        await inspector.send('Debugger.enable');
+        const { script } = await checkDebugging(
+          inspector, null, 'queueProbe', 'server/async-dep.js', contents,
+          { checkException: false },
+        );
+        expect(script.url).toMatch(/\/main-dev\/server-rspack\.cjs$/);
+        // Node supplies the mapped stack in the exception description.
+        const { exceptionDetails } = await inspector.send('Runtime.evaluate', {
+          expression: 'queueProbe.fail()',
+        });
+        const { line, column } = sourcePosition(contents, 'new Error');
+        expect(exceptionDetails.exception.description).toContain(
+          `async-dep.js:${line}:${column + 1}`,
+        );
+        return url;
+      } finally {
+        inspector.close();
+      }
+    };
+    const source = files.get(dep).content + `
+      globalThis.queueProbe = {
+        probe(input) {
+          const adjusted = input + 1;
+          const doubled = adjusted * 2;
+          return doubled;
+        },
+        fail() { throw new Error('queue failure'); }
+      };
+    `;
+    try {
+      await fs.writeFile(dep, source);
+      const result = await runMeteorApp(tempDir, port, {
+        commandOptions: [`--inspect=${inspectorPort}`],
+        env: queueEnv,
+        waitForOutput: '=> App running at',
+        skipWaitOn: true,
+      });
+      meteorProcess = result.meteorProcess;
+      const { outputLines } = result;
+      const checkOrder = (from, value) => {
+        const output = outputLines.slice(from).join('\n');
+        expect(output.match(/\[tla\] async-dep top-level/g)).toHaveLength(1);
+        expect(output).toMatch(new RegExp(
+          `async-dep settled[\\s\\S]+server main loaded: ${value}[\\s\\S]+startup hook ran`,
+        ));
+      };
+      checkOrder(0, 'ready');
+      expect(await linked()).toContain('._awaitModule(');
+      const initialInspector = await inspect(source);
+      const startIndex = outputLines.length;
+      const edited = '\n\n' + source.replace("'ready'", "'rebuilt'");
+      await fs.writeFile(dep, edited);
+      await waitForMeteorOutput(outputLines, '[tla] startup hook ran', { startIndex, meteorProcess });
+      checkOrder(startIndex, 'rebuilt');
+      expect(await linked()).toContain('._awaitModule(');
+      expect(await inspect(edited)).not.toBe(initialInspector);
+
+      // Changing only the compiler contract must retire the cached handoff.
+      const override = outputLines.length;
+      await fs.writeFile(babelrc, '{}');
+      await waitForMeteorOutput(outputLines, '[tla] startup hook ran', {
+        startIndex: override, meteorProcess,
+      });
+      checkOrder(override, 'rebuilt');
+      const fallback = await linked();
+      expect(fallback).toContain('module.wrapAsync(');
+      expect(fallback).not.toContain('._awaitModule(');
+    } finally {
+      await killMeteorProcess(meteorProcess);
+      meteorProcess = null;
+      await restoreFiles(files);
+    }
+  });
+
+  test('the development queue reports a rejected dependency once without running startup', async () => {
+    const dep = path.join(tempDir, 'server/async-dep.js');
+    const original = await fs.readFile(dep, 'utf8');
+    try {
+      await fs.writeFile(dep, original.replace(
+        "console.log('[tla] async-dep settled');", "throw new Error('dependency failed');",
+      ));
+      const result = await runMeteorCommand('run', ['--once', '--port', String(port)], tempDir, {
+        captureOutput: true,
+        env: queueEnv,
+        execaOptions: { reject: false, timeout: 120000 },
+      });
+      meteorProcess = result.meteorProcess;
+      const { exitCode, stdout, stderr } = await meteorProcess;
+      expect(exitCode).toBe(1);
+      expect(stdout).toContain('[rspackServerEntry] queued development server bundle');
+      expect(stdout.match(/async-dep top-level/g)).toHaveLength(1);
+      expect(stdout).not.toMatch(/server main loaded|startup hook ran/);
+      expect(stderr).toMatch(/Error: dependency failed[\s\S]+async-dep\.js:7:7/);
+    } finally {
+      await fs.writeFile(dep, original);
+    }
   });
 
   test('"meteor test --full-app --once" runs tests below a private path segment', async () => {
