@@ -237,4 +237,16 @@ selftest.define("build --format=esm keeps package scope after startup and reject
   await run.match("called by app: --package");
   await run.matchErr("Program has more than one main() function?");
   await run.expectExit(1);
+
+  const invalidParent = new Run(files.convertToStandardPath(process.execPath), {
+    args: [files.convertToOSPath(files.pathJoin(bundle, "index.mjs"))],
+    env: {
+      PORT: String(port), ROOT_URL: `http://localhost:${port}`,
+      METEOR_PARENT_PID: "invalid",
+    },
+  });
+  invalidParent.waitSecs(60);
+  await invalidParent.match("called by app: --package");
+  await invalidParent.matchErr("METEOR_PARENT_PID must be a valid process ID.");
+  await invalidParent.expectExit(1);
 });

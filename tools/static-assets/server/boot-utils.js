@@ -1,7 +1,7 @@
-// Separated from boot.js for testing.
-
-// Check that we have a pid that looks like an integer (non-decimal
-// integer is okay).
-exports.validPid = function (pid) {
-  return ! isNaN(+pid);
+// The traditional boot chain uses the transpiled debug.ts pause location.
+const lifecycle = require("./server-lifecycle.js");
+exports.validPid = lifecycle.validPid;
+exports.monitorParent = lifecycle.monitorParent;
+exports.waitForDebugger = function () {
+  return lifecycle.waitForDebugger(require("./debug").pause);
 };

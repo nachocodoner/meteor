@@ -2932,16 +2932,15 @@ class ServerTarget extends JsImageTarget {
       files.convertToStandardPath(__dirname));
     const serverAssetsDir = files.pathJoin(toolsDir, "static-assets", "server");
 
+    await builder.copyTranspiledModules([
+      "server-lifecycle.js",
+      "npm-rebuild.js",
+      "npm-rebuild-args.js",
+    ], {
+      sourceRootDir: serverAssetsDir,
+      needToTranspile: files.inCheckout(),
+    });
     if (format === 'esm') {
-      // ESM format: copy only npm-rebuild (needed for postinstall) and the ESM loader
-      await builder.copyTranspiledModules([
-        "npm-rebuild.js",
-        "npm-rebuild-args.js",
-      ], {
-        sourceRootDir: serverAssetsDir,
-        needToTranspile: files.inCheckout(),
-      });
-
       await builder.write("esm-loader.mjs", {
         file: files.pathJoin(serverAssetsDir, "esm-loader.mjs"),
       });
@@ -2960,8 +2959,6 @@ class ServerTarget extends JsImageTarget {
         "server-json.js",
         "mini-files.ts",
         "npm-require.js",
-        "npm-rebuild.js",
-        "npm-rebuild-args.js",
         "runtime.js",
       ], {
         sourceRootDir: serverAssetsDir,
@@ -3229,11 +3226,9 @@ Use the PORT environment variable to set the port where the
 application will listen. The default is 80, but that will require
 root on most systems.
 
-Known limitations vs legacy format:
-- METEOR_INSPECT_BRK is not supported (use --inspect-brk flag directly)
-- METEOR_PARENT_PID monitoring is not implemented
-- Source maps are enabled via Node's native --enable-source-maps flag
-  (automatically enabled on Node 20+ via process.setSourceMapsEnabled)
+The loader enables Node's native source maps. For a breakpoint before
+package initialization, run METEOR_INSPECT_BRK=1 node --inspect index.mjs
+and attach a debugger.
 
 Find out more about Meteor at meteor.com.
 `,
