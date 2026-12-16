@@ -152,6 +152,67 @@ describe('Regressions / Source Maps /', () => {
     }
   }, 600000);
 
+  test('refreshes watched package maps when the browser script is identical', async () => {
+    const pkg = 'packages/check';
+    const sourcePath = `${pkg}/match.js`;
+    const file = path.join(appDir, sourcePath);
+    await fs.copy(path.resolve(__dirname, '../..', pkg), path.join(appDir, pkg));
+    await fs.appendFile(path.join(appDir, '.meteor/packages'), '\ncheck\n');
+    const filename = path.join(appDir, 'package.json');
+    const config = await fs.readJson(filename);
+    config.meteor.modern = { webArchOnly: false };
+    await fs.writeJson(filename, config);
+    await enableRspack();
+    await startApp();
+
+    const clients = [];
+    const inspect = async (inspector, contents) => {
+      const { script, map } = await functionMap(inspector, 'Package.check.check');
+      const source = fixtureSource(map, sourcePath, contents);
+      expect(source).toBe(`meteor://💻app/${sourcePath}`);
+      await checkBreakpoint(inspector, {
+        script, map, source,
+        start: sourcePosition(contents, 'currentArgumentChecker.getOrNull'),
+        next: sourcePosition(contents, 'if (argChecker)'),
+        expression: "Package.check.check('probe', String)",
+      });
+      const { scriptSource } = await inspector.send('Debugger.getScriptSource', {
+        scriptId: script.scriptId,
+      });
+      return { script, scriptSource };
+    };
+
+    const original = await fs.readFile(file, 'utf8');
+    for (const legacy of [false, true]) {
+      const context = await browser.newContext(legacy ? { userAgent: legacyUserAgent } : {});
+      contexts.push(context);
+      const page = await context.newPage();
+      const inspector = browserInspector(await context.newCDPSession(page), context.request);
+      await inspector.send('Debugger.enable');
+      await page.goto(`http://localhost:${PORT}/`);
+      await page.waitForFunction(() => globalThis.sourceMapProbe);
+      expect(await page.evaluate(() => __meteor_runtime_config__.isModern)).toBe(!legacy);
+      const before = await inspect(inspector, original);
+      await page.evaluate(() => { globalThis.oldPackage = true; });
+      clients.push({ page, inspector, before });
+    }
+
+    const shifted = '\n\n' + original;
+    await fs.writeFile(file, shifted);
+    for (const { page, inspector, before } of clients) {
+      // Do not reload manually: a stale manifest leaves the old program open.
+      await page.waitForFunction(
+        () => globalThis.sourceMapProbe && !globalThis.oldPackage,
+        null, { timeout: 60000 },
+      );
+      const after = await inspect(inspector, shifted);
+      expect(after.scriptSource).toBe(before.scriptSource);
+      expect(after.script.url).not.toBe(before.script.url);
+      expect(after.script.sourceMapURL).not.toBe(before.script.sourceMapURL);
+      await inspector.close();
+    }
+  }, 600000);
+
   test.each(['Meteor', 'Meteor with external maps', 'Rspack'])(
     'maps %s server breakpoints, stepping and stack traces to original TypeScript',
     async (bundler) => {

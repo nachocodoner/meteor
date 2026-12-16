@@ -1796,9 +1796,16 @@ export class PackageSourceBatch {
       deps: self.deps
     };
 
+    // The browser caches both the script and its X-SourceMap header. A
+    // wrapped package can change only its map, with byte-identical JS.
+    // Leave replaceable modules on the HMR versioning path.
+    const versionPackageMaps = !isApp && !self.hmrAvailable &&
+      self.processor.buildMode === 'development' && global.currentCommand?.name === 'run' &&
+      (bundleArch === 'web.browser' || bundleArch === 'web.browser.legacy');
     const fileHashes = [];
     const cacheKeyPrefix = sha1(JSON.stringify({
       linkerOptions,
+      versionPackageMaps: versionPackageMaps || undefined,
       files: await Promise.all(
         jsResources.map(async (inputFile) => {
           fileHashes.push(await inputFile.hash);
@@ -1892,7 +1899,11 @@ export class PackageSourceBatch {
         // before returning from the method (but after writing
         // to cache).
         data: file.source,
-        hash: file.hash,
+        // Compute this once on a linker miss. The bundler also hashes the
+        // served JS bytes and continues to calculate SRI from those alone.
+        hash: versionPackageMaps && sm && !file.dynamic
+          ? sha1(file.hash || '', JSON.stringify(sm))
+          : file.hash,
         servePath: file.servePath,
         sourceMap: sm
       };
