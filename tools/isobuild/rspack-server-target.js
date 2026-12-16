@@ -1,6 +1,6 @@
 // Whole-target experiment, independent of the mixed package pilot. This is a
-// qualification for one installed Meteor + Mongo + DDP app. Changing even one
-// lazy input, binding owner, entry, asset or source map requires a new review.
+// qualification for exact installed application graphs. Changing even one lazy
+// input, binding owner, entry, asset or source map requires a new review.
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
@@ -9,30 +9,53 @@ import { Console } from '../console/console';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 // Unibuild.toJSON omits lazy files from packages that don't use modules.
-// Cold builds have 43 extra, unreachable files and different plugin bytes
+// Cold builds have extra unreachable files and different plugin bytes
 // (CRLF in react-fast-refresh). Check each complete combination, rather
 // than ignoring lazy files or normalizing arbitrary plugin source.
-const profiles = [
-  {
-    inputs: '45d89f5ce5b6087f2251ac874bb9e5d715a3412dac5d9e926fdc69d986e52c5b',
-    ecmascript: '294fcd8ed2373317aaa6e42218b192f03b66de792947a9aba0837fd9a61f8f80',
-    typescript: 'b57719c92340287f1ff3e70088550397549ab472fd437482020983bc0f4e9b39',
-  },
-  {
-    inputs: 'd521e15bd719e6a1d1f945f08710ef871679bc41cc9d002a2f2e4aa2f1a2bc1b',
-    ecmascript: 'a77295fefb48622ad7638c387a41f4546c1e5993abaf54eddbbb4f55c1380165',
-    typescript: 'fb64a7b7a9ccf3390e58516d85f51e66d2d51d59c3231be0e3e70868fb599359',
-  },
-];
-const reviewed = {
-  output: '8503cabac7ace76890c8ec86538a354b3474ccfce41cb263dac02663c0c0f2e1',
+const coldPlugins = {
+  ecmascript: '294fcd8ed2373317aaa6e42218b192f03b66de792947a9aba0837fd9a61f8f80',
+  typescript: 'b57719c92340287f1ff3e70088550397549ab472fd437482020983bc0f4e9b39',
+};
+const cachedPlugins = {
+  ecmascript: 'a77295fefb48622ad7638c387a41f4546c1e5993abaf54eddbbb4f55c1380165',
+  typescript: 'fb64a7b7a9ccf3390e58516d85f51e66d2d51d59c3231be0e3e70868fb599359',
+};
+const serverKit = {
   manifest: 'f0d790502c19eb5db50e424d65612629c694528d4692fe5692c498326b4c7f91',
   lock: '049e25127e09fd4a0266c6c30063878a9bd927d055d748e66fa0c80d3cc855ca',
   modulesLock: 'd9b06b28ba2c7ff7a087c8eb5c64de964f322d7181ce3fb182f101de8b82eccf',
-  app: '4ce25c7fff5f1f6482a468e249e5c81811799e54e4494bd410debd152d251cb1',
-  appLock: '53b1aafa6d0d9432baed8db6b85a55c7a5cdabee848dbf3352ff983d8f697973',
-  config: '6c75c8a1de7e9978ec01088e6c789b1922a94d8757b8c9df66e36a45e19e096e',
 };
+// Keep project, input and output identities together. A recognized plugin
+// pair or a subset of a known graph is insufficient to qualify a target.
+const reviews = [
+  { // Original Mongo + DDP graph with its own Rspack configuration.
+    batches: 70,
+    cold: '45d89f5ce5b6087f2251ac874bb9e5d715a3412dac5d9e926fdc69d986e52c5b',
+    cached: 'd521e15bd719e6a1d1f945f08710ef871679bc41cc9d002a2f2e4aa2f1a2bc1b',
+    app: '4ce25c7fff5f1f6482a468e249e5c81811799e54e4494bd410debd152d251cb1',
+    appLock: '53b1aafa6d0d9432baed8db6b85a55c7a5cdabee848dbf3352ff983d8f697973',
+    config: '6c75c8a1de7e9978ec01088e6c789b1922a94d8757b8c9df66e36a45e19e096e',
+    output: '8503cabac7ace76890c8ec86538a354b3474ccfce41cb263dac02663c0c0f2e1',
+  },
+  { // Same application with the packaged native server output.
+    batches: 70,
+    cold: '7991a1302415e59aa228992f3c44c6f587ab0cd097a5a46550cb2412bf979c7f',
+    cached: '418bea480f7928d271e59d5ee65ebd65232c5a63ac25256a416806adbe3d9ee8',
+    app: '4ce25c7fff5f1f6482a468e249e5c81811799e54e4494bd410debd152d251cb1',
+    appLock: '11db667dedbf84b9a2d67fc0f69d90c64207c59bc3e8c04e650d01fc9a09ecd8',
+    config: '4134039b9fb7485c7886f99c62d3bf5f795e6e8a388fa5b0602b133c86c58473',
+    output: 'cef216e5c4557a2ab110192bbf86f4d9631c46a467645996a101168487964072',
+  },
+  { // tools/e2e-tests/apps/tla: the app precedes facts-base in the queue.
+    batches: 47,
+    cold: 'a2d78ee95231d0d67236578f40c7fc8240a887b18cf442ca6552a56b71ac8b2a',
+    cached: '748915a0685e0be5a9b5d26be861f9042d7313e853351dbe16521100c7050085',
+    app: 'e67dab9471c8e3ced547f67bbb409cfc30e79a0534eca281880ff0111084a7db',
+    appLock: '5dad917a0c9cb71ddb6465ead54c1686586425c9e8d432edd99c57356563e56a',
+    config: '30d03ba1fd61b4acafa2f0e1cbb7c59a08137b5800260029b419e8d95d8b30dd',
+    output: '8caac7cecd1fea62bfe705a147743c3a812ff1ddb158fa76d5b6ffb53c0b150f',
+  },
+];
 
 // A local build plugin can change without a version bump. Fingerprint the
 // actual plugin images selected by Isobuild before bypassing either handler.
@@ -61,7 +84,7 @@ function matchesFile(root, path, expected) {
   }
 }
 
-function knownProject(root, batches, InputFile) {
+function knownProject(root, batches, InputFile, reviewed) {
   const manifest = files.pathJoin(root, 'package.json');
   const pkg = files.readJSONOrNull(manifest);
   if (!pkg?.meteor) return false;
@@ -90,7 +113,7 @@ function knownProject(root, batches, InputFile) {
   return digest(JSON.stringify(pkg)) === reviewed.app &&
     matchesFile(root, 'rspack.config.js', reviewed.config) &&
     matchesFile(root, 'package-lock.json', reviewed.appLock) &&
-    dirs.length === 1 && matchesFile(dirs[0].sourcePath, '.npm-shrinkwrap.json', reviewed.modulesLock);
+    dirs.length === 1 && matchesFile(dirs[0].sourcePath, '.npm-shrinkwrap.json', serverKit.modulesLock);
 }
 
 function describe(batch) {
@@ -112,7 +135,8 @@ export function tryServerTarget(batches, processor, mode, InputFile) {
   const skip = reason => Console.info(`[rspackServerTarget] Meteor (${reason})`);
   if (process.platform !== 'darwin' || process.arch !== 'x64' ||
       processor.arch !== 'os.osx.x86_64' || process.version !== 'v26.15.0' ||
-      batches.length !== 70 || !batches.some(b => b.unibuild.pkg.name === 'rspack') ||
+      !reviews.some(r => r.batches === batches.length) ||
+      !batches.some(b => b.unibuild.pkg.name === 'rspack') ||
       batches.some(b => b.resourceSlots.some(slot =>
         !['asset', 'source'].includes(slot.inputResource.type) ||
         !Buffer.isBuffer(slot.inputResource.data) || slot.inputResource.sourceMap ||
@@ -122,12 +146,15 @@ export function tryServerTarget(batches, processor, mode, InputFile) {
   }
   const plan = batches.map(describe);
   const inputs = digest(JSON.stringify(plan));
-  const profile = profiles.find(p => p.inputs === inputs);
-  if (!profile) {
+  const reviewed = reviews.find(r => r.batches === plan.length &&
+    (r.cold === inputs || r.cached === inputs));
+  if (!reviewed) {
     skip(`unreviewed inputs ${inputs}`);
     return;
   }
-  if (!knownPlugins(batches, profile) || !knownProject(processor.sourceRoot, batches, InputFile)) {
+  const plugins = inputs === reviewed.cold ? coldPlugins : cachedPlugins;
+  if (!knownPlugins(batches, plugins) ||
+      !knownProject(processor.sourceRoot, batches, InputFile, reviewed)) {
     skip('unreviewed plugin, project configuration or npm dependencies');
     return;
   }
@@ -136,7 +163,7 @@ export function tryServerTarget(batches, processor, mode, InputFile) {
   const kit = files.pathJoin(files.getDevBundle(), 'etc');
   const manifest = files.readFile(files.pathJoin(kit, 'package.json'));
   const lock = files.readFile(files.pathJoin(kit, 'npm-shrinkwrap.json'));
-  if (digest(manifest) !== reviewed.manifest || digest(lock) !== reviewed.lock) {
+  if (digest(manifest) !== serverKit.manifest || digest(lock) !== serverKit.lock) {
     skip('unreviewed server dependencies');
     return;
   }
