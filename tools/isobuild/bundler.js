@@ -2860,6 +2860,27 @@ class ServerTarget extends JsImageTarget {
     });
 
     var jsImage = self.toJsImage();
+    if (format === 'esm') {
+      // These are still linked Meteor scripts, not strict ES modules. Export
+      // the same kind of factory boot.js would compile at runtime. Each import
+      // can then capture its own Npm and Assets before the package is queued.
+      for (const item of jsImage.jsToLoad) {
+        item.source = "module.exports = function (Npm, Assets, npmRequire, Profile, dynamicImportInfo) {\n" +
+          item.source + "\n};\n";
+        // Account for the new first line in both the inline and sidecar map.
+        // The original map may be shared with the linker cache.
+        const map = item.sourceMap;
+        if (map) {
+          item.sourceMap = map.sections ? {
+            ...map,
+            sections: map.sections.map(section => ({
+              ...section,
+              offset: { ...section.offset, line: section.offset.line + 1 },
+            })),
+          } : { ...map, mappings: ";" + map.mappings };
+        }
+      }
+    }
     const { hasNpmRebuilds } = await jsImage.write(builder, {
       buildMode,
       includeNodeModules,
@@ -3191,7 +3212,9 @@ var writeSiteArchive = Profile("bundler writeSiteArchive", async function (
 
 EXPERIMENTAL: This bundle was built with --format=esm. The ESM format
 uses standard ES module imports instead of the legacy boot chain
-(boot.js + runtime.js + vm.runInThisContext). It requires Node.js ${process.version}+.
+(boot.js + runtime.js + vm.runInThisContext). Linked Meteor packages
+still use CommonJS factories and may require the Meteor Reify runtime.
+It requires Node.js ${process.version}+.
 
 To run the application:
 
