@@ -13,12 +13,12 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 // (CRLF in react-fast-refresh). Check each complete combination, rather
 // than ignoring lazy files or normalizing arbitrary plugin source.
 const coldPlugins = {
-  ecmascript: '294fcd8ed2373317aaa6e42218b192f03b66de792947a9aba0837fd9a61f8f80',
-  typescript: 'b57719c92340287f1ff3e70088550397549ab472fd437482020983bc0f4e9b39',
+  ecmascript: '21fc86aabda3e4910939d9bbf9a8a4a4550ed64c4221107842e4ff95f1f98e42',
+  typescript: 'bb8abcf89fe3480d23041ddf38a35c72995d9ba7d6a0fa299fc768533ae4f515',
 };
 const cachedPlugins = {
-  ecmascript: 'a77295fefb48622ad7638c387a41f4546c1e5993abaf54eddbbb4f55c1380165',
-  typescript: 'fb64a7b7a9ccf3390e58516d85f51e66d2d51d59c3231be0e3e70868fb599359',
+  ecmascript: 'c4d844fb76a9c8e4a2fa76540fa5a5f1fffc595c1137020ed58c4d59fc0703a1',
+  typescript: 'd2635c94060653a55fb12744d30ece4abeb11c227edf2944f065eb90437f21b8',
 };
 const serverKit = {
   manifest: 'f0d790502c19eb5db50e424d65612629c694528d4692fe5692c498326b4c7f91',
@@ -30,8 +30,8 @@ const serverKit = {
 const reviews = [
   { // Original Mongo + DDP graph with its own Rspack configuration.
     batches: 70,
-    cold: '45d89f5ce5b6087f2251ac874bb9e5d715a3412dac5d9e926fdc69d986e52c5b',
-    cached: 'd521e15bd719e6a1d1f945f08710ef871679bc41cc9d002a2f2e4aa2f1a2bc1b',
+    cold: '1806dd99105af20f17ace46a33820b51a1678c3d8a54167cf634d803d949b321',
+    cached: '4503edd1b199129c7239ea5131bdf55f1a6eaa65e9e7ede3f118c62f96af3948',
     app: '4ce25c7fff5f1f6482a468e249e5c81811799e54e4494bd410debd152d251cb1',
     appLock: '53b1aafa6d0d9432baed8db6b85a55c7a5cdabee848dbf3352ff983d8f697973',
     config: '6c75c8a1de7e9978ec01088e6c789b1922a94d8757b8c9df66e36a45e19e096e',
@@ -39,8 +39,8 @@ const reviews = [
   },
   { // Same application with the packaged native server output.
     batches: 70,
-    cold: '7991a1302415e59aa228992f3c44c6f587ab0cd097a5a46550cb2412bf979c7f',
-    cached: '418bea480f7928d271e59d5ee65ebd65232c5a63ac25256a416806adbe3d9ee8',
+    cold: '180cde7ad275024426ae3b5c7efd62f1c1c6ed983a21ac08dd699750544dc67b',
+    cached: '717023008dd68173d8abdcff0ad7f044f9e7b86a96d23f6297b1e305bb2081e5',
     app: '4ce25c7fff5f1f6482a468e249e5c81811799e54e4494bd410debd152d251cb1',
     appLock: '11db667dedbf84b9a2d67fc0f69d90c64207c59bc3e8c04e650d01fc9a09ecd8',
     config: '4134039b9fb7485c7886f99c62d3bf5f795e6e8a388fa5b0602b133c86c58473',
@@ -48,8 +48,8 @@ const reviews = [
   },
   { // tools/e2e-tests/apps/tla: the app precedes facts-base in the queue.
     batches: 47,
-    cold: 'a2d78ee95231d0d67236578f40c7fc8240a887b18cf442ca6552a56b71ac8b2a',
-    cached: '748915a0685e0be5a9b5d26be861f9042d7313e853351dbe16521100c7050085',
+    cold: '99e54beb628bc021dce3e104963c63b0990390c920e818a94fd0ba9c8fc99460',
+    cached: '642c50b639b2d33cea2fc29349db9e4f686c4e4b531edcdd67057dd1ab2bb564',
     app: 'e67dab9471c8e3ced547f67bbb409cfc30e79a0534eca281880ff0111084a7db',
     appLock: '5dad917a0c9cb71ddb6465ead54c1686586425c9e8d432edd99c57356563e56a',
     config: '30d03ba1fd61b4acafa2f0e1cbb7c59a08137b5800260029b419e8d95d8b30dd',
@@ -67,10 +67,18 @@ function compilerDigest({ name, plugins }) {
     [item.targetPath, digest(item.source)])));
 }
 
+// Development can also link modules-runtime with a narrower install.js
+// banner. Match the complete cold and cached images without stripping
+// comments or admitting these variants into the production target.
+const developmentCompilers = new Set([
+  coldPlugins.ecmascript,
+  cachedPlugins.ecmascript,
+  '6a0eb45df48dca7ab10411d3ebd132b6de83e4949d0388a54fe34442fd5a1f9f',
+  'b3cb84096f06bb7c539c63f17c053cb4f9f087e3c9b777242bd6e8cd012dd708',
+]);
+
 export function reviewedEntryCompiler(provider) {
-  const id = compilerDigest(provider);
-  return provider.name === 'ecmascript' &&
-    (id === coldPlugins.ecmascript || id === cachedPlugins.ecmascript);
+  return provider.name === 'ecmascript' && developmentCompilers.has(compilerDigest(provider));
 }
 
 function knownPlugins(batches, profile) {
