@@ -244,10 +244,11 @@ class Server {
         try {
           code = Package['babel-compiler'].Babel.compileForShell(code, cacheOptions);
         } catch (err) {
-          // Any Babel error here might be just fine since it's
-          // possible the code was incomplete (multi-line code on the REPL).
-          // The defaultEval below will use its own functionality to determine
-          // if this error is "recoverable".
+          // Let Node decide whether a parse error needs another line of
+          // input. Never run the raw command if the compiler itself failed.
+          if (!(err instanceof SyntaxError && err.code === "BABEL_PARSE_ERROR")) {
+            return evalCommandPromise.then(() => callback(err));
+          }
         }
       }
 

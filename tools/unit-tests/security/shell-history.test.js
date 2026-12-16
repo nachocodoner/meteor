@@ -161,3 +161,40 @@ test('shell commands are not cached when the cache directory cannot be made priv
   });
   expect(compiled).toEqual([false]);
 });
+
+test('only parser errors can hand uncompiled input to the shell REPL', async () => {
+  const { Recoverable } = require('node:repl');
+  const compileForShell = jest.fn();
+  const session = historySession(directory, fs, {
+    global: {}, SyntaxError,
+    Package: { 'babel-compiler': { Babel: { compileForShell } } },
+  });
+  session.startREPL({
+    input: new PassThrough(), output: new PassThrough(),
+    terminal: false, prompt: '', useGlobal: false,
+  });
+  const evaluate = code => new Promise((resolve, reject) => {
+    session.repl.eval(code, session.repl.context, '<meteor shell>', (error, value) => {
+      if (error) reject(error);
+      else resolve(value);
+    });
+  });
+  try {
+    for (const error of [
+      Object.assign(new Error('compiler read failed'), { code: 'EIO' }),
+      new SyntaxError('transform failed'),
+    ]) {
+      compileForShell.mockImplementationOnce(() => { throw error; });
+      await expect(evaluate('20 + 22\n')).rejects.toBe(error);
+    }
+
+    compileForShell.mockImplementationOnce(() => {
+      throw Object.assign(new SyntaxError('incomplete input'), { code: 'BABEL_PARSE_ERROR' });
+    });
+    await expect(evaluate('20 +\n')).rejects.toBeInstanceOf(Recoverable);
+    compileForShell.mockReturnValueOnce('42');
+    await expect(evaluate('20 +\n22\n')).resolves.toBe(42);
+  } finally {
+    session.repl.close();
+  }
+});
