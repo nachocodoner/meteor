@@ -31,16 +31,74 @@ function setup(modern = { transpiler: true }) {
   script.runInNewContext(context);
   const compiler = new context.BabelCompiler();
   const error = jest.fn();
-  const run = source => compiler.processOneFileForTarget({
+  const run = (source, overrides) => compiler.processOneFileForTarget({
     getSourceHash: () => source,
     getPackageName: () => 'example',
     getPathInPackage: () => 'main.js',
     getFileOptions: () => ({}),
     getArch: () => 'os.linux.x86_64',
     error,
+    ...overrides,
   }, source);
   return { run, error, parse, compile, babel, dependencies };
 }
+
+test('identical files keep their own SWC source maps across packages and paths', () => {
+  const { run } = setup();
+  const source = 'module.exports = 42;';
+  const first = run(source);
+  const second = run(source, { getPackageName: () => 'other' });
+  const third = run(source, { getPathInPackage: () => 'copy.js' });
+
+  // The linker also needs to invalidate a cached map when the JS is unchanged.
+  expect(new Set([first.hash, second.hash, third.hash]).size).toBe(3);
+  expect(run(source).hash).toBe(first.hash);
+  for (const [result, path] of [
+    [first, 'packages/example/main.js'],
+    [second, 'packages/other/main.js'],
+    [third, 'packages/example/copy.js'],
+  ]) {
+    expect(result.sourceMap.sources).toEqual([path]);
+    expect(result.sourceMap.file).toBe(path + '.map');
+  }
+});
+
+test('a plugin can compose a map and resubmit generated JS for the same input', () => {
+  const { run } = setup();
+  const input = {
+    getPathInPackage: () => 'main.coffee',
+    getSourceHash: () => 'same-coffee-source',
+  };
+  const first = run('module.exports = 1;', input);
+  // CoffeeScript rewrites this entry before composing its own source map.
+  first.sourceMap.sources[0] = '/main.coffee.js';
+  const cached = run('module.exports = 1;', input);
+  expect(cached.sourceMap.sources).toEqual(['packages/example/main.coffee']);
+  const changed = run('module.exports = 2;', input);
+  expect(changed.data).toContain('module.exports = 2');
+  expect(changed.hash).not.toBe(first.hash);
+});
+
+test('cached SWC output respects the top-level await mode', () => {
+  const { run, compile } = setup();
+  compile.mockImplementation((code, options) => ({
+    code: options.topLevelAwait ? 'wrapped' : 'unwrapped',
+  }));
+  const source = 'export const x = await Promise.resolve(7);';
+  expect(run(source, { supportsTopLevelAwait: true }).data).toBe('wrapped');
+  expect(run(source, { supportsTopLevelAwait: false }).data).toBe('unwrapped');
+});
+
+test('a missing SWC map cannot produce a cache hit on the next build', () => {
+  const { run, dependencies, error, babel } = setup();
+  dependencies['@meteorjs/swc-core'] = {
+    transformSync: jest.fn(swc.transformSync).mockReturnValueOnce({ code: '42;', map: null }),
+  };
+  expect(run('42;')).toBeNull();
+  expect(error).toHaveBeenCalledTimes(1);
+  expect(run('42;').sourceMap.sources).toEqual(['packages/example/main.js']);
+  expect(babel).not.toHaveBeenCalled();
+});
 
 test('unsupported syntax can still select Babel at either parser', () => {
   const { run, parse, error } = setup();

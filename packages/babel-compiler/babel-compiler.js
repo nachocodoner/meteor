@@ -121,9 +121,13 @@ function compileWithSwc(source, swcOptions = {}, { features, skipPlainJsReify })
         generateLetDeclarations: true,
       }),
     });
+    const map = JSON.parse(transformed.map);
+    if (!Array.isArray(map?.sources)) {
+      throw new Error(`Missing SWC source map for ${swcOptions.filename}`);
+    }
     return {
       code: result.code,
-      map: JSON.parse(transformed.map),
+      map,
       sourceType: 'module',
     };
   });
@@ -236,7 +240,8 @@ BCp.processOneFileForTarget = function (inputFile, source) {
   this._swcCache = this._swcCache || Object.create(null);
   this._swcIncompatible = this._swcIncompatible || Object.create(null);
 
-  if (typeof source !== "string") {
+  const generated = typeof source === "string";
+  if (!generated) {
     // Other compiler plugins can call processOneFileForTarget with a
     // source string that's different from inputFile.getContentsAsString()
     // if they've already done some processing.
@@ -480,71 +485,52 @@ BCp.processOneFileForTarget = function (inputFile, source) {
                 transpConfig?.excludePackages || [],
               )));
 
-        // Segregate cache by target/arch: server (es2022), modern web (es2015),
-        // and legacy web (env.targets) all produce different SWC output. Without
-        // this, whichever arch compiles first poisons the cache for the others.
-        const swcTarget = isLegacyWebArch
-          ? 'legacy'
-          : (isNodeTarget ? 'es2022' : 'es2015');
-
-        const cacheKey = [
-          toBeAdded.hash,
-          appSwcConfig?.key,
-          swcTarget,
-          hasSwcHelpersAvailable,
-        ]
-          .filter(Boolean)
-          .join('-');
-        // Determine if SWC should be used based on package and file criteria.
-        const shouldUseSwc =
-          (!shouldSkipSwc || this.extraFeatures?.swc) &&
-          !this._swcIncompatible[cacheKey];
+        // Equal contents can have different source maps, parsers and Reify
+        // wrappers. Use the same identity for cache hits and syntax fallback.
+        // Hash the tuple so package and file names never become cache paths.
+        const allowSwc = !shouldSkipSwc || this.extraFeatures?.swc;
+        const cacheKey = allowSwc && crypto.createHash('sha256')
+          .update(JSON.stringify([
+            toBeAdded.hash, generated ? source : null,
+            packageName, inputFilePath, arch,
+            appSwcConfig?.key, hasSwcHelpersAvailable,
+            !!features.modernBrowsers, !!features.topLevelAwait,
+            !!features.compileForShell, modern?.skipPlainJsReify === true,
+          ]))
+          .digest('hex');
+        const shouldUseSwc = allowSwc && !this._swcIncompatible[cacheKey];
         let compilation;
         try {
-          let usedSwc = false;
+          let cacheHit = false;
           if (shouldUseSwc) {
-            // Create a cache key based on the source hash and the compiler used
-            // Check cache
             compilation = this.readFromSwcCache({ cacheKey });
-            // Return cached result if found.
-            if (compilation) {
-              if (this.isVerbose()) {
-                logTranspilation({
-                  usedSwc: true,
-                  inputFilePath,
-                  packageName,
-                  isNodeModulesCode,
-                  cacheHit: true,
-                  arch,
-                });
-              }
-              return compilation;
+            cacheHit = !!compilation?.map;
+            if (!cacheHit) {
+              compilation = compileWithSwc(
+                source,
+                setupSWCOptions(),
+                { features, skipPlainJsReify: modern?.skipPlainJsReify },
+              );
+              this.writeToSwcCache({ cacheKey, compilation });
             }
 
-            const swcOptions = setupSWCOptions();
-            compilation = compileWithSwc(
-              source,
-              swcOptions,
-              { features, skipPlainJsReify: modern?.skipPlainJsReify },
-            );
-            // Save result in cache
-            this.writeToSwcCache({ cacheKey, compilation });
-            usedSwc = true;
+            // A corrected map can accompany identical JS. Invalidate the
+            // linker's cached output on both a fresh compile and a cache hit.
+            toBeAdded.hash = cacheKey;
           } else {
             // Set up Babel options only when compiling with Babel
             babelOptions = setupBabelOptions();
 
             compilation = compileWithBabel(source, babelOptions, cacheOptions);
-            usedSwc = false;
           }
 
           if (this.isVerbose()) {
             logTranspilation({
-              usedSwc,
+              usedSwc: shouldUseSwc,
               inputFilePath,
               packageName,
               isNodeModulesCode,
-              cacheHit: false,
+              cacheHit,
               arch,
             });
           }
@@ -574,6 +560,9 @@ BCp.processOneFileForTarget = function (inputFile, source) {
 
         return compilation;
       })();
+      if (!result.map) {
+        throw new Error(`Missing source map for ${filename}`);
+      }
     } catch (e) {
       if (e.loc) {
         // Error is from @babel/parser.
@@ -594,11 +583,13 @@ BCp.processOneFileForTarget = function (inputFile, source) {
     toBeAdded.data = result.code;
     toBeAdded.hash = result.hash || toBeAdded.hash;
 
-    // The babelOptions.sourceMapTarget option was deprecated in Babel
-    // 7.0.0-beta.41: https://github.com/babel/babel/pull/7500
-    result.map.file = babelOptions.filename + ".map";
-
-    toBeAdded.sourceMap = result.map;
+    // Plugins such as CoffeeScript rewrite sources when composing maps.
+    // Keep their edits out of both the in-memory cache and pending writes.
+    const map = { ...result.map, file: babelOptions.filename + ".map" };
+    for (const key of ["sources", "sourcesContent", "names"]) {
+      if (Array.isArray(map[key])) map[key] = map[key].slice();
+    }
+    toBeAdded.sourceMap = map;
   }
 
   return toBeAdded;
