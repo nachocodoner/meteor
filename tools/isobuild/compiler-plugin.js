@@ -167,16 +167,16 @@ export class CompilerPluginProcessor {
       const { getMeteorConfig } = require('../tool-env/meteor-config');
       const { rspackPackages, rspackServerEntry, rspackServerTarget, transpiler } =
         getMeteorConfig()?.modern || {};
-      // Only a production build may replace package compilation. A complete
+      // Only a production build may replace the whole target. A complete
       // target veto must run the ordinary plugins exactly once.
       if (productionBuild && rspackServerTarget && serverFormat === 'esm') {
         const { tryServerTarget } = require('./rspack-server-target');
         self.serverOutput = tryServerTarget(sourceBatches, self, rspackServerTarget, InputFile);
         if (self.serverOutput) return sourceBatches;
       } else {
-        if (productionBuild && rspackPackages) {
+        if (rspackPackages && (productionBuild || rspackPackages.development)) {
           const { tryRspackPackages } = require('./rspack-package-pilot');
-          await tryRspackPackages(sourceBatches, rspackPackages, self);
+          await tryRspackPackages(sourceBatches, rspackPackages, self, InputFile);
         }
         if (rspackServerEntry && (productionBuild || transpiler === true)) {
           const { tryRspackServerEntry } = require('./rspack-package-pilot');

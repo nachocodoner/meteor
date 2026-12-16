@@ -45,6 +45,9 @@ function normalizeModernConfig(r = false) {
       Array.isArray(pilot.include) && pilot.include.length &&
       pilot.include.every(name => typeof name === 'string' && name.length)) {
     config.rspackPackages = { mode: pilot.mode, include: [...new Set(pilot.include)] };
+    if (pilot.development === true && config.transpiler === true) {
+      config.rspackPackages.development = true;
+    }
   }
   return config;
 }

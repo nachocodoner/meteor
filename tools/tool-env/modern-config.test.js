@@ -1,5 +1,28 @@
 const { resolveModernConfig } = require('./modern-config');
 
+test('watched packages need their own opt-in and the default modern compiler', () => {
+  const saved = process.env.METEOR_MODERN;
+  const pilot = { mode: 'auto', include: ['check'] };
+  const selected = { rspackPackages: { ...pilot, development: true } };
+  try {
+    delete process.env.METEOR_MODERN;
+    expect(resolveModernConfig(selected).rspackPackages).toEqual(selected.rspackPackages);
+    for (const setting of [
+      { rspackPackages: pilot },
+      { rspackPackages: { ...pilot, development: 'true' } },
+      { ...selected, transpiler: false },
+      { ...selected, transpiler: { excludePackages: ['check'] } },
+    ]) {
+      expect(resolveModernConfig(setting).rspackPackages).toEqual(pilot);
+    }
+    process.env.METEOR_MODERN = '{"rspackPackages":false}';
+    expect(resolveModernConfig(selected).rspackPackages).toBeUndefined();
+  } finally {
+    if (saved === undefined) delete process.env.METEOR_MODERN;
+    else process.env.METEOR_MODERN = saved;
+  }
+});
+
 test('whole-server compilation requires an explicit mode, including on reload', () => {
   const saved = process.env.METEOR_MODERN;
   const selected = { rspackServerTarget: 'auto' };

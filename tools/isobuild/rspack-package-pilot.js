@@ -1,10 +1,11 @@
-// Production server experiment. Only complete, reviewed graphs are eligible.
+// Server experiment. Only complete, reviewed graphs are eligible.
 // Neither a package name nor a successful compilation proves compatibility.
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as files from '../fs/files';
+import { readAndWatchFile } from '../fs/watch';
 import { Console } from '../console/console';
 import { Profile } from '../tool-env/profile';
 import { compilePackageTarget } from './rspack-package-target';
@@ -65,12 +66,12 @@ function supportsAsyncEntries(runtime) {
 
 // A watch run must switch back even when only a compiler control changes.
 // Register missing files too, including controls under the generated path.
-function defaultEntryCompiler(input) {
+function defaultCompilerControls(input) {
   const root = input.getSourceRoot();
   const read = (dir, name) => input.readAndWatchFile(files.pathJoin(dir, name));
   const pkg = read(root, 'package.json');
-  if (!pkg || JSON.parse(pkg).babel ||
-      read(root, 'swc.config.js') || read(root, 'swc.config.ts')) return false;
+  if (input.isPackageFile() ? !!pkg : !pkg || JSON.parse(pkg).babel) return false;
+  if (read(root, 'swc.config.js') || read(root, 'swc.config.ts')) return false;
   let dir = files.pathDirname(files.pathJoin(root, input.getPathInPackage()));
   while (true) {
     if (read(dir, '.babelrc') || read(dir, '.swcrc') || read(dir, 'tsconfig.json') ||
@@ -106,7 +107,7 @@ export function tryRspackServerEntry(batches, mode, InputFile) {
     if (!/^[\w-][\w.-]*$/.test(rspackBuildContext) || !app.sourceRoot ||
         entry.inputResource.sourceMap || entry.sourceProcessor.userPlugin?.afterLink ||
         !reviewedEntryCompiler(entry.sourceProcessor.isopack) ||
-        !defaultEntryCompiler(new InputFile(entry))) {
+        !defaultCompilerControls(new InputFile(entry))) {
       return skip('unsupported development compiler or configuration');
     }
     bundlePath = join(files.convertToOSPath(app.sourceRoot), base, 'server-rspack.cjs');
@@ -194,7 +195,30 @@ function install({ slots, spec }, { data, sourceMap }) {
   }
 }
 
-export async function tryRspackPackages(batches, { include, mode }, processor) {
+function reviewedDevelopmentGroup(plans, app, InputFile) {
+  // BabelCompiler also merges the application SWC settings into package
+  // compilation. These files live outside each package's source root.
+  if (!app?.sourceRoot || ['.swcrc', 'swc.config.js', 'swc.config.ts'].some(file =>
+    readAndWatchFile(app.unibuild.watchSet, files.pathJoin(app.sourceRoot, file)))) return false;
+  const { reviewedEntryCompiler } = require('./rspack-server-target');
+  const providers = new Set();
+  for (const { slots } of plans) {
+    for (const slot of slots) {
+      const { inputResource, sourceProcessor } = slot;
+      if (slot.hmrAvailable() || inputResource.sourceMap || sourceProcessor.userPlugin?.afterLink ||
+          Object.keys(inputResource.fileOptions).some(key => key !== 'mainModule' && key !== 'lazy')) {
+        return false;
+      }
+      providers.add(sourceProcessor.isopack);
+    }
+    // Every reviewed input is at its package root. Watch missing controls
+    // there too, so creating or deleting one invalidates a warm target.
+    if (!defaultCompilerControls(new InputFile(slots[0]))) return false;
+  }
+  return Array.from(providers).every(reviewedEntryCompiler);
+}
+
+export async function tryRspackPackages(batches, { include, mode }, processor, InputFile) {
   const byName = new Map(batches.map(batch => [batch.unibuild.pkg.name, batch]));
   const plans = [];
   for (const name of include) {
@@ -208,15 +232,28 @@ export async function tryRspackPackages(batches, { include, mode }, processor) {
   }
   if (!plans.length) return;
   const reject = reason => plans.forEach(({ name }) => fallback(name, reason));
+  // During a watch session, switch the requested group together, including
+  // when a local package edit invalidates just one of its members.
+  const development = processor.buildMode === 'development';
+  if (development && (plans.length !== include.length ||
+      !reviewedDevelopmentGroup(plans, batches.find(b => !b.unibuild.pkg.name), InputFile))) {
+    return reject('unreviewed development group or compiler');
+  }
   const appRequire = createRequire(join(files.convertToOSPath(processor.sourceRoot), 'package.json'));
-  const version = appRequire('@rspack/core/package.json').version;
+  // The tool process survives rebuilds. Do not rely on require's cached
+  // manifest when the application changes its compiler installation.
+  const manifest = '@rspack/core/package.json';
+  const { version } = development
+    ? JSON.parse(files.readFile(files.convertToStandardPath(appRequire.resolve(manifest)), 'utf8'))
+    : appRequire(manifest);
   if (version !== '2.2.7') return reject('unverified Rspack version');
   // Load before reuse so a broken compiler installation is never a cache hit.
   // The tool rewrites ordinary import() expressions to require().
   const nativeImport = new Function('url', 'return import(url)');
   const engine = await nativeImport(pathToFileURL(appRequire.resolve('@rspack/core')).href);
+  if (development && engine.rspackVersion !== version) return reject('changed Rspack installation');
   const key = createHash('sha256').update(JSON.stringify({
-    arch: processor.arch, mode, version,
+    arch: processor.arch, buildMode: processor.buildMode, mode, version,
     entries: plans.map(({ name, spec, slots }) => ({
       name, spec, processor: slots[0].sourceProcessor.isopack.version,
     })),

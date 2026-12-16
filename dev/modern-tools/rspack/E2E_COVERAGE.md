@@ -55,6 +55,7 @@ Small TypeScript fixture for source-map correctness (#14655); focused debugging 
 | Meteor and Rspack server breakpoints, stepping, and mapped error stacks | Run |
 | Node Inspector in an installed server: original package URLs, breakpoint, argument, step, caller and error stack before and after a source edit triggers `rspackPackages` fallback | Build (production) |
 | Shared server package target: distinct source maps, module/global/registry identity and `Match.Error` behavior for `check` alongside `force-ssl-common` | Build (production) |
+| Watched server package group: source edits and compiler controls switch all three packages together; Inspector reconnects, stacks move, imports keep their identity and the async asset is ready before app code | Run |
 | Debug maps for modern, legacy, and Cordova web programs, plus Rspack's emitted production maps | Build |
 | Babel and SWC legacy map composition; warm Meteor caches update maps when generated JavaScript is unchanged (Rspack cache cleared) | Build (debug) |
 | Warm Rspack and Meteor caches: location-only edits update client and server map contents and token positions with identical generated scripts | Build (debug) |

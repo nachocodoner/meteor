@@ -79,6 +79,7 @@ describe('Regressions / Source Maps /', () => {
     await waitForMeteorOutput(result.outputLines, '=> App running at', {
       meteorProcess,
     });
+    return result.outputLines;
   }
 
   test('maps browser breakpoints, stepping and exceptions, including lazy code and rebuilds', async () => {
@@ -345,6 +346,74 @@ describe('Regressions / Source Maps /', () => {
     } finally {
       inspector.close();
     }
+  }, 600000);
+
+  test('a watched package group falls back together and restores its original maps', async () => {
+    const packages = ['force-ssl-common', 'check', 'reload-safetybelt'];
+    const pkg = 'packages/force-ssl-common';
+    const helper = `${pkg}/forwarded.js`;
+    await fs.copy(path.resolve(__dirname, '../..', pkg), path.join(appDir, pkg));
+    const original = await fs.readFile(path.join(appDir, helper), 'utf8');
+    const belt = await fs.readFile(path.resolve(__dirname, '../../packages/reload-safetybelt/safetybelt.js'), 'utf8');
+    await fs.appendFile(path.join(appDir, '.meteor/packages'), `\n${packages.join('\n')}\n`);
+    const filename = path.join(appDir, 'package.json');
+    const config = await fs.readJson(filename);
+    config.meteor.modern = {
+      rspackPackages: { mode: 'auto', include: packages, development: true },
+    };
+    await fs.writeJson(filename, config);
+    await fs.appendFile(path.join(appDir, 'server/main.ts'), `
+      import { check } from 'meteor/check';
+      import { isSslConnection } from 'meteor/force-ssl-common';
+      globalThis.watchedGroup = {
+        check, isSslConnection,
+        scripts: Object.values(Package.webapp.WebAppInternals.additionalStaticJs),
+      };
+    `);
+    await enableRspack();
+    const lines = await startApp([`--inspect=${INSPECTOR_PORT}`]);
+    const sessions = new Set();
+    async function observe(contents, delegated, edit) {
+      if (edit) {
+        const startIndex = lines.length;
+        await edit();
+        await waitForMeteorOutput(lines, 'Meteor server restarted', { startIndex, meteorProcess });
+      }
+      const url = await getInspectorWebSocketUrl(INSPECTOR_PORT);
+      expect(sessions.has(url)).toBe(false);
+      sessions.add(url);
+      const inspector = await connectInspector(url);
+      try {
+        await inspector.send('Debugger.enable');
+        const { map } = await functionMap(inspector, 'watchedGroup.isSslConnection');
+        expect(fixtureSource(map, helper, contents)).toBe(`meteor://💻app/${helper}`);
+        const { result } = await inspector.send('Runtime.evaluate', {
+          expression: `(() => {
+            if (watchedGroup.check !== Package.check.check ||
+                watchedGroup.isSslConnection !== Package['force-ssl-common'].isSslConnection ||
+                !watchedGroup.scripts.includes(${JSON.stringify(belt)})) return false;
+            try { watchedGroup.isSslConnection({}); }
+            catch (error) { return error.stack; }
+          })()`,
+        });
+        const thrown = sourcePosition(contents, 'encrypted ?');
+        expect(result.value).toContain(`${helper}:${thrown.line}:${thrown.column + 1}`);
+        for (const name of packages) {
+          const file = path.join(appDir, '.meteor/local/build/programs/server/packages', `${name}.js`);
+          expect((await fs.readFile(file, 'utf8')).includes('__rspack_graph.js')).toBe(delegated);
+        }
+      } finally {
+        inspector.close();
+      }
+    }
+
+    const shifted = '\n\n' + original;
+    const control = path.join(appDir, pkg, '.babelrc');
+    await observe(original, true);
+    await observe(shifted, false, () => fs.writeFile(path.join(appDir, helper), shifted));
+    await observe(original, true, () => fs.writeFile(path.join(appDir, helper), original));
+    await observe(original, false, () => fs.writeFile(control, '{}'));
+    await observe(original, true, () => fs.unlink(control));
   }, 600000);
 
   async function checkBuild(
