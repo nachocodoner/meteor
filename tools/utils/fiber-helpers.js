@@ -13,6 +13,16 @@ exports.makeGlobalAsyncLocalStorage = () => {
   return global.__METEOR_ASYNC_LOCAL_STORAGE;
 };
 
+// Sibling promises normally share the same mutable EnvironmentVariable slots.
+// Inherit the caller's values but isolate set/reset pairs across awaits.
+exports.forkEnvironment = function (fn) {
+  const store = getAslStore();
+  return global.__METEOR_ASYNC_LOCAL_STORAGE.run({
+    ...store,
+    _meteor_dynamics: { ...store._meteor_dynamics }
+  }, () => Promise.resolve().then(fn));
+};
+
 exports.parallelEach = async function (collection, callback, context) {
   const errors = [];
   context = context || null;

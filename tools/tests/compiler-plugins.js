@@ -719,3 +719,141 @@ selftest.define("compiler plugins - lazy compile error is reported", async () =>
   await run.match("BORK_APP_STARTED");
   await run.expectExit(0);
 });
+
+// Use a single Isopack across requests, as when a rebuild reuses a plugin.
+function compilerIsopack(load, name = 'local-plugin') {
+  const { Isopack } = require('../isobuild/isopack.js');
+  const pack = new Isopack();
+  pack.initFromOptions({
+    name,
+    isobuildFeatures: ['isobuild:compiler-plugin'],
+    pluginCacheDir: files.mkdtemp('compiler-cache-'),
+    plugins: { compile: { os: { load } } },
+  });
+  return pack;
+}
+
+selftest.define("compiler plugins - share initialization and await cache setup", async () => {
+  const assert = require('node:assert/strict');
+  const buildmessage = require('../utils/buildmessage.js');
+  const events = [];
+  const pack = compilerIsopack(({ Plugin }) => {
+    events.push('load');
+    Plugin.registerCompiler({ extensions: ['example'] }, () => {
+      events.push('factory');
+      return {
+        async setDiskCacheDirectory(dir) {
+          await new Promise(resolve => setImmediate(resolve));
+          this.cache = dir;
+          events.push('ready');
+        },
+      };
+    });
+  });
+  const messages = await buildmessage.capture({ title: 'build' }, async () => {
+    await Promise.all([pack.ensurePluginsInitialized(), pack.ensurePluginsInitialized()]);
+    events.push('use');
+    await pack.ensurePluginsInitialized();
+  });
+  assert.deepEqual(events, ['load', 'factory', 'ready', 'use']);
+  assert.equal(messages.formatMessages(), '');
+  const processors = pack.sourceProcessors.compiler.allSourceProcessors;
+  assert.equal(processors.length, 1);
+  assert.equal(processors[0].userPlugin.cache, files.convertToOSPath(pack.pluginCacheDir));
+});
+
+selftest.define("compiler plugins - isolate overlapping image errors", async () => {
+  const assert = require('node:assert/strict');
+  const buildmessage = require('../utils/buildmessage.js');
+  const factories = [];
+  function image(name) {
+    return compilerIsopack(async ({ Plugin }) => {
+      await Promise.resolve();
+      Plugin.registerCompiler({ extensions: [name] }, () => {
+        factories.push(name);
+        return {};
+      });
+      if (name === 'broken') {
+        buildmessage.error('missing compiler');
+      }
+    }, name);
+  }
+  const broken = image('broken');
+  const valid = image('valid');
+  const messages = await buildmessage.capture({ title: 'build' }, async () => {
+    await Promise.all([broken.ensurePluginsInitialized(), valid.ensurePluginsInitialized()]);
+  });
+  assert.deepEqual(factories, ['valid']);
+  assert.match(messages.formatMessages(), /from package `broken`:\nerror: missing compiler/);
+  const reuse = await buildmessage.capture({ title: 'rebuild' },
+    () => valid.ensurePluginsInitialized());
+  assert.equal(reuse.formatMessages(), '');
+});
+
+selftest.define("compiler plugins - keep failed registration out of later builds", async () => {
+  const assert = require('node:assert/strict');
+  const buildmessage = require('../utils/buildmessage.js');
+  let loads = 0, factories = 0;
+  const pack = compilerIsopack(({ Plugin }) => {
+    loads++;
+    Plugin.registerCompiler({ extensions: ['example'] }, () => {
+      factories++;
+      return {};
+    });
+    // A later script in the same image failed after registering a compiler.
+    buildmessage.error('plugin script failed', { file: 'later.js', line: 12 });
+  });
+  for (const title of ['build', 'rebuild']) {
+    const messages = await buildmessage.capture({ title }, async () => {
+      for (const job of ['compile', 'lint']) {
+        await buildmessage.enterJob(job, async () => {
+          await pack.ensurePluginsInitialized();
+          assert(buildmessage.jobHasMessages());
+        });
+      }
+    });
+    assert.deepEqual(messages.formatMessages().match(/later\.js:12: plugin script failed/g),
+      ['later.js:12: plugin script failed']);
+    assert.equal(pack.sourceProcessors.compiler.allSourceProcessors.length, 0);
+  }
+  assert.equal(loads, 1);
+  assert.equal(factories, 0);
+});
+
+selftest.define("compiler plugins - never replay a rejected image", async () => {
+  const assert = require('node:assert/strict');
+  const buildmessage = require('../utils/buildmessage.js');
+  const failure = new Error('plugin load failed');
+  let loads = 0;
+  const pack = compilerIsopack(async () => {
+    loads++;
+    throw failure;
+  });
+  for (const title of ['build', 'rebuild']) {
+    await assert.rejects(
+      buildmessage.capture({ title }, () => pack.ensurePluginsInitialized()),
+      error => error === failure
+    );
+  }
+  assert.equal(loads, 1);
+});
+
+selftest.define("compiler plugins - report asynchronous cache setup errors", async () => {
+  const s = new Sandbox();
+  await s.init();
+  await s.createApp('myapp', 'compiler-plugin-throws-on-instantiate');
+  s.cd('myapp');
+  s.write('packages/local-plugin/plugin.js', `
+    Plugin.registerCompiler({ extensions: ['printme'] }, () => ({
+      async setDiskCacheDirectory() {
+        await Promise.resolve();
+        throw new Error('plugin cache unavailable');
+      }
+    }));
+  `);
+  const run = s.run('add', 'local-plugin');
+  await run.matchErr('Errors while adding packages');
+  await run.matchErr('While running registerCompiler callback in package local-plugin');
+  await run.matchErr('plugin cache unavailable');
+  await run.expectExit(1);
+});

@@ -5,6 +5,7 @@ var archinfo = require('../utils/archinfo');
 var _ = require('underscore');
 var linker = require('./linker.js');
 var buildmessage = require('../utils/buildmessage.js');
+const { forkEnvironment } = require('../utils/fiber-helpers.js');
 import Builder from './builder.js';
 var bundler = require('./bundler.js');
 var watch = require('../fs/watch');
@@ -109,8 +110,9 @@ var Isopack = function () {
 
   // -- Loaded plugin state --
 
-  // True if plugins have been initialized (if ensurePluginsInitialized has
-  // been called)
+  // Keep the pending or failed attempt. Plugin startup can have side effects
+  // even when it fails, so only a new Isopack should try again.
+  self._pluginInitialization = null;
   self._pluginsInitialized = false;
 
   // The SourceProcessors registered by plugins defined by this package.  Each
@@ -471,13 +473,51 @@ Object.assign(Isopack.prototype, {
       return;
     }
 
-    self.sourceProcessors.compiler = new buildPluginModule.SourceProcessorSet(
-      self.displayName(), { hardcodeJs: true, singlePackage: true });
-    self.sourceProcessors.linter = new buildPluginModule.SourceProcessorSet(
-      self.displayName(), { singlePackage: true, allowConflicts: true });
-    self.sourceProcessors.minifier = new buildPluginModule.SourceProcessorSet(
-      self.displayName(), { singlePackage: true });
+    if (!self._pluginInitialization) {
+      const processors = self._makeSourceProcessorSets();
+      if (_.isEmpty(self.plugins)) {
+        self.sourceProcessors = processors;
+        self._pluginsInitialized = true;
+        return;
+      }
 
+      // Share the attempt before running any plugin code. Capture its errors
+      // separately so each caller can report them in its own build job.
+      self._pluginInitialization = forkEnvironment(async () => {
+        const messages = await buildmessage.capture({
+          title: `initializing plugins in package ${self.displayName()}`
+        }, () => self._loadPlugins(processors));
+
+        if (messages.hasMessages()) {
+          // Callers merge the sets even while recovering from build errors.
+          self.sourceProcessors = self._makeSourceProcessorSets();
+          return messages;
+        }
+
+        self.sourceProcessors = processors;
+        self._pluginsInitialized = true;
+        self._pluginInitialization = null;
+      });
+    }
+
+    const messages = await self._pluginInitialization;
+    if (messages) {
+      buildmessage.mergeMessagesIntoCurrentJob(messages);
+    }
+  }),
+
+  _makeSourceProcessorSets() {
+    const { SourceProcessorSet } = buildPluginModule;
+    const name = this.displayName();
+    return {
+      compiler: new SourceProcessorSet(name, { hardcodeJs: true, singlePackage: true }),
+      linter: new SourceProcessorSet(name, { singlePackage: true, allowConflicts: true }),
+      minifier: new SourceProcessorSet(name, { singlePackage: true })
+    };
+  },
+
+  async _loadPlugins(processors) {
+    const self = this;
     for (const [name, pluginsByArch] of Object.entries(self.plugins)) {
       var arch = archinfo.mostSpecificMatch(
           archinfo.host(), Object.keys(pluginsByArch));
@@ -499,7 +539,7 @@ Object.assign(Isopack.prototype, {
         // case right.)
       }, async function () {
         // Make a new Plugin API object for this plugin.
-        const Plugin = self._makePluginApi(name);
+        const Plugin = self._makePluginApi(name, processors);
         const __meteor_bootstrap__ = {
           isFibersDisabled: true,
           // Set to null to tell Meteor.startup to call hooks immediately
@@ -515,22 +555,25 @@ Object.assign(Isopack.prototype, {
       });
     }
 
+    // An image can report a script error after registering a factory.
+    if (buildmessage.jobHasMessages()) {
+      return;
+    }
+
     // Instantiate each of the registered batch plugins.  Note that we don't
     // do this directly in the registerCompiler (etc) call, because we want
     // to allow people to do something like:
     //   Plugin.registerCompiler({...}, function () { return new C; });
     //   var C = function () {...}
     // and so we want to wait for C to be defined.
-    for (const sourceProcessorSet of Object.values(self.sourceProcessors)) {
+    for (const sourceProcessorSet of Object.values(processors)) {
       for (const sourceProcessor of sourceProcessorSet.allSourceProcessors) {
         await sourceProcessor.instantiatePlugin();
       }
     }
+  },
 
-    self._pluginsInitialized = true;
-  }),
-
-  _makePluginApi: function (pluginName) {
+  _makePluginApi: function (pluginName, processors) {
     var isopack = this;
 
     /**
@@ -597,7 +640,7 @@ Object.assign(Isopack.prototype, {
           handler = function () {};
         }
 
-        isopack.sourceProcessors.compiler.addLegacyHandler({
+        processors.compiler.addLegacyHandler({
           extension,
           handler,
           packageDisplayName: isopack.displayName(),
@@ -720,7 +763,7 @@ Object.assign(Isopack.prototype, {
        */
       registerCompiler: function (options, factory) {
         Plugin._registerSourceProcessor(options || {}, factory, {
-          sourceProcessorSet: isopack.sourceProcessors.compiler,
+          sourceProcessorSet: processors.compiler,
           methodName: "registerCompiler",
           featurePackage: "isobuild:compiler-plugin"
         });
@@ -768,7 +811,7 @@ Object.assign(Isopack.prototype, {
        */
       registerLinter: function (options, factory) {
         Plugin._registerSourceProcessor(options || {}, factory, {
-          sourceProcessorSet: isopack.sourceProcessors.linter,
+          sourceProcessorSet: processors.linter,
           methodName: "registerLinter",
           featurePackage: "isobuild:linter-plugin"
         });
@@ -834,7 +877,7 @@ Object.assign(Isopack.prototype, {
         }
 
         Plugin._registerSourceProcessor(options || {}, factory, {
-          sourceProcessorSet: isopack.sourceProcessors.minifier,
+          sourceProcessorSet: processors.minifier,
           methodName: "registerMinifier",
           featurePackage: "isobuild:minifier-plugin"
         });

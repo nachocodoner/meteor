@@ -37,16 +37,13 @@ Object.assign(exports.SourceProcessor.prototype, {
       async () => {
         try {
           const markedFactoryFunction = buildmessage.markBoundary(self.factoryFunction);
-          self.userPlugin = await markedFactoryFunction.call(null);
+          const plugin = await markedFactoryFunction.call(null);
           // If we have a disk cache directory and the plugin wants it, use it.
-          if (self.isopack.pluginCacheDir &&
-              self.userPlugin.setDiskCacheDirectory) {
-            await buildmessage.markBoundary(function () {
-              self.userPlugin.setDiskCacheDirectory(
-                files.convertToOSPath(self.isopack.pluginCacheDir)
-              );
-            })();
+          if (self.isopack.pluginCacheDir && plugin.setDiskCacheDirectory) {
+            const setCacheDir = buildmessage.markBoundary(plugin.setDiskCacheDirectory, plugin);
+            await setCacheDir(files.convertToOSPath(self.isopack.pluginCacheDir));
           }
+          self.userPlugin = plugin;
         } catch (e) {
           buildmessage.exception(e);
         }

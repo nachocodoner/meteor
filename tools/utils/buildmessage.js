@@ -574,10 +574,16 @@ var mergeMessagesIntoCurrentJob = function (innerMessages) {
   if (! outerJob) {
     throw new Error("Expected to be in a buildmessage job");
   }
-  _.each(innerMessages.jobs, function (j) {
-    outerJob.children.push(j);
-  });
-  outerMessages.merge(innerMessages);
+  // A shared operation may be awaited by several jobs in the same capture.
+  // Each job needs to see the failure, but report it only once per capture.
+  for (const job of innerMessages.jobs) {
+    if (!outerJob.children.includes(job)) {
+      outerJob.children.push(job);
+    }
+    if (!outerMessages.jobs.includes(job)) {
+      outerMessages.jobs.push(job);
+    }
+  }
 };
 
 // Like _.each, but runs each operation in a separate job
