@@ -28,6 +28,60 @@ selftest.define('modules - scan relative imports of an external npm dependency',
   }
 });
 
+selftest.define('modules - scan plain dependencies alongside static and lazy modules', async () => {
+  const assert = require('node:assert/strict');
+  const files = require('../fs/files');
+  const { sha1 } = require('../fs/watch');
+  const { getMeteorConfig, setMeteorConfig, normalizeModernConfig } = require('../tool-env/meteor-config');
+  const ImportScanner = require('../isobuild/import-scanner').default;
+  const compiler = require('@meteorjs/reify/lib/compiler');
+  const compile = compiler.compile;
+  const previous = getMeteorConfig();
+  const sourceRoot = files.mkdtemp('module-mixed-');
+  const plain = '\nmodule.exports = require("./mixed.mjs");';
+  files.writeFile(files.pathJoin(sourceRoot, 'plain.js'), '\uFEFF#!/usr/bin/env node' + plain);
+  // Reify's Acorn rejects import attributes, so this needs the Babel fallback.
+  files.writeFile(files.pathJoin(sourceRoot, 'mixed.mjs'), `
+    import value from "./value.json" with { type: "json" };
+    export default () => import("./lazy.js").then(() => value);
+  `);
+  files.writeFile(files.pathJoin(sourceRoot, 'value.json'), '{"count":1}');
+  files.writeFile(files.pathJoin(sourceRoot, 'lazy.js'), 'module.exports = 42;');
+  const failing = 'export const scannerFailure = true;';
+  files.writeFile(files.pathJoin(sourceRoot, 'failing.js'), failing);
+  const failure = Object.assign(new Error('compiler read failed'), { code: 'EIO' });
+  let attempts = 0;
+  async function scan(bundleArch, path) {
+    const scanner = new ImportScanner({
+      sourceRoot, bundleArch, extensions: ['.js', '.mjs', '.json'],
+    });
+    const data = Buffer.from(`require("./${path}");`);
+    await scanner.addInputFiles([{ type: 'js', sourcePath: 'main.js', data, hash: sha1(data) }]);
+    await scanner.scanImports();
+    return new Map(scanner.getOutputFiles().map(file => [file.absModuleId, file]));
+  }
+  try {
+    setMeteorConfig({ modern: normalizeModernConfig({ skipPlainJsReify: true }) });
+    compiler.compile = (source, options) => {
+      assert.notEqual(source, plain);
+      if (source === failing && ++attempts === 1) throw failure;
+      return compile(source, options);
+    };
+    for (const bundleArch of ['web.browser', 'web.browser.legacy']) {
+      const output = await scan(bundleArch, 'plain.js');
+      assert.equal(output.get('/plain.js').data.toString(), plain);
+      assert.equal(output.get('/mixed.mjs').imported, 'static');
+      assert.equal(output.get('/value.json').imported, 'static');
+      assert.equal(output.get('/lazy.js').imported, 'dynamic');
+    }
+    await assert.rejects(scan('web.browser', 'failing.js'), error => error === failure);
+    assert.equal(attempts, 1);
+  } finally {
+    compiler.compile = compile;
+    setMeteorConfig(previous);
+  }
+});
+
 async function startRun(sandbox) {
   var run = sandbox.run();
   await run.match('myapp');

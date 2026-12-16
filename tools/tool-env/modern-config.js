@@ -38,6 +38,7 @@ function packageSelection(pilot) {
 
 function normalizeModernConfig(r = false) {
   const config = normalizeDefaults(r);
+  if (r?.skipPlainJsReify === true) config.skipPlainJsReify = true;
   if (config.transpiler === true &&
       (r?.rspackServerTarget === 'shadow' || r?.rspackServerTarget === 'auto')) {
     config.rspackServerTarget = r.rspackServerTarget;

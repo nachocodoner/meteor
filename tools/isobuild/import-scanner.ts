@@ -13,6 +13,7 @@ import {findImportedModuleIdentifiers} from "./js-analyze.js";
 import {cssToCommonJS} from "./css-modules";
 import buildmessage from "../utils/buildmessage.js";
 import {Profile} from "../tool-env/profile";
+import {getMeteorConfig} from "../tool-env/meteor-config";
 import {
   mkdir_p,
   pathJoin,
@@ -46,9 +47,6 @@ import {
 } from "../fs/optimistic";
 
 import { wrap } from "optimism";
-const { compile: reifyCompile } = require("@meteorjs/reify/lib/compiler");
-const { parse: reifyAcornParse } = require("@meteorjs/reify/lib/parsers/acorn");
-const { parse: reifyBabelParse } = require("@meteorjs/reify/lib/parsers/babel");
 
 import Resolver, { Resolution } from "./resolver";
 import LRUCache from 'lru-cache';
@@ -75,6 +73,40 @@ function stripHashBang(dataString: string) {
   return dataString.replace(/^#![^\n]*/, "");
 }
 
+function parseForReify(source: string) {
+  const acorn = require("@meteorjs/reify/lib/parsers/acorn");
+  try {
+    return acorn.parse(source);
+  } catch (error) {
+    // Retry unsupported syntax (such as JSX), not a failed installation,
+    // filesystem operation or transformation.
+    if (!(error instanceof SyntaxError)) throw error;
+    return require("@meteorjs/reify/lib/parsers/babel").parse(source);
+  }
+}
+
+function compileForScanner(source: string, bundleArch: string) {
+  const code = stripHashBang(source);
+  // With the options below, Reify returns the input unchanged if it can't
+  // find an import, export or (when enabled) await token. Keep false positives
+  // on the compiler path, including comments and property accesses.
+  if (getMeteorConfig()?.modern?.skipPlainJsReify &&
+      !/\b(?:import|export|await)\b/.test(code)) {
+    return code;
+  }
+
+  const { compile } = require("@meteorjs/reify/lib/compiler");
+  const isLegacy = isLegacyArch(bundleArch);
+  return compile(code, {
+    generateLetDeclarations: !isLegacy,
+    avoidModernSyntax: isLegacy,
+    enforceStrictMode: false,
+    dynamicImport: true,
+    ast: false,
+    parse: parseForReify,
+  }).code;
+}
+
 const reifyCompileWithCache = Profile("reifyCompileWithCache", wrap(function (
   source,
   _hash,
@@ -89,33 +121,7 @@ const reifyCompileWithCache = Profile("reifyCompileWithCache", wrap(function (
     }
   }
 
-  const isLegacy = isLegacyArch(bundleArch);
-  const reifyOptions = {
-    generateLetDeclarations: !isLegacy,
-    avoidModernSyntax: isLegacy,
-    enforceStrictMode: false,
-    dynamicImport: true,
-    ast: false,
-  };
-
-  let result;
-  try {
-    // First attempt: use Acorn
-    result = reifyCompile(stripHashBang(source), {
-      ...reifyOptions,
-      parse: reifyAcornParse,
-    }).code;
-  } catch (acornError) {
-    // Fallback: use Babel parser
-    // acorn may throw SyntaxError due to the lack of support for
-    // some features, but babel should still be able to parse the file
-    // For example, acorn don’t support JSX, only with acorn-jsx,
-    // but it isn’t included in Reify.
-    result = reifyCompile(stripHashBang(source), {
-      ...reifyOptions,
-      parse: reifyBabelParse,
-    }).code;
-  }
+  const result = compileForScanner(source, bundleArch);
 
   if (cacheFilePath) {
     Promise.resolve().then(
