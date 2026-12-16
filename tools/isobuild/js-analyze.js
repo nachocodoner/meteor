@@ -35,6 +35,7 @@ function tryToParse(source, hash) {
           checkPrivateFields: false,
         });
       } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
         // Use the same parser as @meteorjs/babel, even with a nested install.
         // Its compiler entry point also installs the Reify runtime. Analysis
         // supplies all its own parser options and needs neither of those.

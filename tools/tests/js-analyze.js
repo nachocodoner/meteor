@@ -32,6 +32,19 @@ selftest.define('import discovery preserves loader scope and dependency order', 
   await selftest.expectEqual(Object.keys(decorated), ["decorated"]);
 });
 
+selftest.define('import discovery propagates non-syntax parser failures', () => {
+  const assert = require('node:assert/strict');
+  const acorn = require('acorn');
+  const parse = acorn.parse;
+  const failure = Object.assign(new Error('parser read failed'), { code: 'EIO' });
+  try {
+    acorn.parse = () => { throw failure; };
+    assert.throws(() => findImportedModuleIdentifiers('require("x")'), e => e === failure);
+  } finally {
+    acorn.parse = parse;
+  }
+});
+
 selftest.define('findAssignedGlobals', () => {
   function run(source, expected) {
     selftest.expectEqual(findAssignedGlobals(source), expected);
