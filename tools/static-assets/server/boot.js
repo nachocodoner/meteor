@@ -49,65 +49,7 @@ if (!process.env.APP_ID) {
 // Map from load path to its source map.
 var parsedSourceMaps = {};
 
-let meteorDebugPromiseResolver = null;
-const meteorDebugPromise = process.env.METEOR_INSPECT_BRK ? new Promise(resolve => meteorDebugPromiseResolver = resolve) : null;
-
-async function maybeWaitForDebuggerToAttach() {
-  if (meteorDebugPromise && meteorDebugPromiseResolver) {
-    const { pause } = require("./debug");
-    const pauseThresholdMs = 50;
-    const pollIntervalMs = 500;
-    const waitStartTimeMs = +new Date;
-    const waitLimitMinutes = 5;
-    const waitLimitMs = waitLimitMinutes * 60 * 1000;
-
-    // This setTimeout not only waits for the debugger to attach, but also
-    // keeps the process alive by preventing the event loop from running
-    // empty while the main Fiber yields.
-    setTimeout(async function poll() {
-      const pauseStartTimeMs = +new Date;
-
-      if (pauseStartTimeMs - waitStartTimeMs > waitLimitMs) {
-        console.error(
-          `Debugger did not attach after ${waitLimitMinutes} minutes; continuing.`
-        );
-
-        meteorDebugPromiseResolver();
-
-      } else {
-        // This pause function contains a debugger keyword that will only
-        // act as a breakpoint once a debugging client has attached to the
-        // process, so we keep calling pause() until the first time it
-        // takes at least pauseThresholdMs, which indicates that a client
-        // must be attached. The only other signal of a client attaching
-        // is an unreliable "Debugger attached" message printed to stderr
-        // by native C++ code, which requires the parent process to listen
-        // for that message and then process.send a message back to this
-        // process. By comparison, this polling strategy tells us exactly
-        // what we want to know: "Is the debugger keyword enabled yet?"
-        pause();
-
-        if (new Date - pauseStartTimeMs > pauseThresholdMs) {
-          // If the pause() function call took a meaningful amount of
-          // time, we can conclude the debugger keyword must be active,
-          // which means a debugging client must be connected, which means
-          // we should stop polling and let the main Fiber continue.
-          meteorDebugPromiseResolver();
-
-        } else {
-          // If the pause() function call didn't take a meaningful amount
-          // of time to execute, then the debugger keyword must not have
-          // caused a pause, which means a debugging client must not be
-          // connected, which means we should keep polling.
-          setTimeout(poll, pollIntervalMs);
-        }
-      }
-    }, pollIntervalMs);
-
-    // The polling will continue while we wait here.
-    await meteorDebugPromise;
-  }
-}
+const inspectBreak = !!process.env.METEOR_INSPECT_BRK;
 
 // Read all the source maps into memory once.
 serverJson.load.forEach(function (fileInfo) {
@@ -166,33 +108,6 @@ sourcemap_support.install({
   handleUncaughtExceptions: false,
   wrapCallSite: wrapCallSite
 });
-
-// As a replacement to the old keepalives mechanism, check for a running
-// parent every few seconds. Exit if the parent is not running.
-//
-// Two caveats to this strategy:
-// * Doesn't catch the case where the parent is CPU-hogging (but maybe we
-//   don't want to catch that case anyway, since the bundler not yielding
-//   is what caused #2536).
-// * Could be fooled by pid re-use, i.e. if another process comes up and
-//   takes the parent process's place before the child process dies.
-var startCheckForLiveParent = function (parentPid) {
-  if (parentPid) {
-    if (! bootUtils.validPid(parentPid)) {
-      console.error("METEOR_PARENT_PID must be a valid process ID.");
-      process.exit(1);
-    }
-
-    setInterval(function () {
-      try {
-        process.kill(parentPid, 0);
-      } catch (err) {
-        console.error("Parent process is dead! Exiting.");
-        process.exit(1);
-      }
-    }, 3000);
-  }
-};
 
 var specialArgPaths = {
   "packages/modules-runtime.js": function () {
@@ -422,7 +337,7 @@ const loadServerBundles = Profile("Load server bundles", async function () {
       args.push(specialArgs[key]);
     });
 
-    if (meteorDebugPromise) {
+    if (inspectBreak) {
       infos.push({
         fn: Profile(fileInfo.path, func),
         args
@@ -433,7 +348,7 @@ const loadServerBundles = Profile("Load server bundles", async function () {
     }
   }
 
-  await maybeWaitForDebuggerToAttach();
+  if (inspectBreak) await bootUtils.waitForDebugger();
 
   for (const info of infos) {
     info.fn.apply(global, info.args);
@@ -487,9 +402,7 @@ var runMain = Profile("Run main()", async function () {
   if (exitCode !== 'DAEMON')
     process.exit(exitCode);
 
-  if (process.env.METEOR_PARENT_PID) {
-    startCheckForLiveParent(process.env.METEOR_PARENT_PID);
-  }
+  bootUtils.monitorParent(process.env.METEOR_PARENT_PID);
 });
 
 (async function startServerProcess() {

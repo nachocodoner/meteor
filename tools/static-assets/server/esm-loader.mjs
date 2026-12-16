@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { createRequire, isBuiltin } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import lifecycle from './server-lifecycle.js';
 
 const require = createRequire(import.meta.url);
 
@@ -119,6 +120,7 @@ export async function boot(serverDir) {
 
   // The actual file selected by Meteor owns these bindings. A process-wide
   // cursor (even around queue()) cannot scope a function called by the app.
+  const deferred = process.env.METEOR_INSPECT_BRK ? [] : null;
   for (const item of programJson.load) {
     const { default: register } = await import(pathToFileURL(path.join(serverDir, item.path)).href);
     const args = [createNpm(serverDir, item), createAssets(serverDir, item)];
@@ -127,7 +129,15 @@ export async function boot(serverDir) {
     } else if (item.path === 'packages/dynamic-import.js') {
       args.push(undefined, undefined, dynamicImportInfo);
     }
-    register.apply(globalThis, args);
+    if (deferred) deferred.push({ register, args });
+    else register.apply(globalThis, args);
+  }
+  if (deferred) {
+    // Let Inspector discover the scripts and maps before any package runs.
+    await lifecycle.waitForDebugger(function pause() {
+      debugger;
+    });
+    for (const { register, args } of deferred) register.apply(globalThis, args);
   }
 
   const ready = globalThis.Package?.['core-runtime']?.waitUntilAllLoaded();
@@ -150,5 +160,6 @@ export async function boot(serverDir) {
   }
   const exitCode = await mains[0].call({}, process.argv.slice(2));
   if (exitCode !== 'DAEMON') process.exit(exitCode);
+  lifecycle.monitorParent(process.env.METEOR_PARENT_PID);
   return { serverDir, programJson, configJson };
 }
