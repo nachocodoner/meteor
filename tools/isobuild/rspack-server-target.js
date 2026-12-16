@@ -30,7 +30,7 @@ const serverKit = {
 const reviews = [
   { // Original Mongo + DDP graph with its own Rspack configuration.
     batches: 70,
-    cold: '1806dd99105af20f17ace46a33820b51a1678c3d8a54167cf634d803d949b321',
+    cold: 'a387d96be134158b73f21776b395624fc3f5a463bd7237cca089bf74f23f3b50',
     cached: '4503edd1b199129c7239ea5131bdf55f1a6eaa65e9e7ede3f118c62f96af3948',
     app: '4ce25c7fff5f1f6482a468e249e5c81811799e54e4494bd410debd152d251cb1',
     appLock: '53b1aafa6d0d9432baed8db6b85a55c7a5cdabee848dbf3352ff983d8f697973',
@@ -39,7 +39,7 @@ const reviews = [
   },
   { // Same application with the packaged native server output.
     batches: 70,
-    cold: '180cde7ad275024426ae3b5c7efd62f1c1c6ed983a21ac08dd699750544dc67b',
+    cold: '0c4dd3d3c9d1139a3527f0c316a0b70c01d3bc3785b0b041cbfbb718e0e0e659',
     cached: '717023008dd68173d8abdcff0ad7f044f9e7b86a96d23f6297b1e305bb2081e5',
     app: '4ce25c7fff5f1f6482a468e249e5c81811799e54e4494bd410debd152d251cb1',
     appLock: '11db667dedbf84b9a2d67fc0f69d90c64207c59bc3e8c04e650d01fc9a09ecd8',
