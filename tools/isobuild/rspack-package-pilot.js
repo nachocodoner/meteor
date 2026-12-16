@@ -15,11 +15,25 @@ const reviewed = new Map([
     version: '1.1.2',
     dependencies: ['meteor', 'ecmascript'],
     exports: [],
+    imports: {},
     sources: [
       ['force_ssl_common.js', '6dbe2a70e32953e2bf92196d4cb4c267e2bdbe815230693c7abcc2d04149c336'],
       ['forwarded.js', 'fa5e78eacf52e351d21ad605e0a4b2b540dba6eef2e6e94ca232922d8ebcd53b'],
     ],
     digest: '6773b1fa799c771bd5c9c39ce0630a40832bd352790d66e90f4850a3e48fdefd',
+  }],
+  ['check', {
+    version: '1.5.2',
+    dependencies: ['meteor', 'ecmascript', 'ejson'],
+    exports: ['check', 'Match'],
+    // Both names are provided by the surrounding Meteor package scope.
+    // Bundling another copy would change identity and error semantics.
+    imports: { Meteor: 'meteor', EJSON: 'ejson' },
+    sources: [
+      ['match.js', '30e58a9147119b0da439f08a5f96e65430ecaae1ea96521aa208a2e5aa9fba46'],
+      ['isPlainObject.js', 'c33e9fcd7953f56b2c99e3559716a839093242f40e15df7cb58fac0db60d2feb'],
+    ],
+    digest: '50b682006c5f688cf581e8fb648881dd698a2c9da09303cb280520c2ca3fd228',
   }],
 ]);
 
@@ -33,6 +47,8 @@ function planPackage(batch, spec) {
   if (u.kind !== 'main' || version !== spec.version || !batch.useMeteorInstall ||
       u.implies.length || u.declaredExports.length !== spec.exports.length ||
       u.declaredExports.some((d, i) => d.testOnly || d.name !== spec.exports[i]) ||
+      Object.entries(spec.imports).some(([symbol, owner]) =>
+        batch.importedSymbolToPackageName[symbol] !== owner) ||
       u.uses.length !== spec.dependencies.length ||
       u.uses.some((d, i) => d.package !== spec.dependencies[i] || d.weak || d.unordered)) {
     return fallback(name, 'unsupported package metadata');

@@ -293,6 +293,60 @@ describe('Regressions / Source Maps /', () => {
     await checkPackage(shifted, false);
   }, 600000);
 
+  test('keeps installed package maps and exports distinct in a shared server target', async () => {
+    const packages = ['force-ssl-common', 'check'];
+    await fs.appendFile(path.join(appDir, '.meteor/packages'), `\n${packages.join('\n')}\n`);
+    const filename = path.join(appDir, 'package.json');
+    const config = await fs.readJson(filename);
+    config.meteor.modern = { rspackPackages: { mode: 'auto', include: packages } };
+    await fs.writeJson(filename, config);
+    await fs.appendFile(path.join(appDir, 'server/main.ts'), `
+      import { check, Match } from 'meteor/check';
+      import { isSslConnection } from 'meteor/force-ssl-common';
+      globalThis.packageProbe = { check, Match, isSslConnection };
+    `);
+    await enableRspack();
+    ({ buildOutputDir } = await buildMeteorApp(appDir, { commandOptions: ['--directory'] }));
+    builtApp = await runBuiltApp(buildOutputDir, {
+      port: PORT,
+      mongoUrl: 'mongodb://127.0.0.1:27017/unused',
+      env: { NODE_OPTIONS: `--inspect=127.0.0.1:${INSPECTOR_PORT}` },
+    });
+    const inspector = await connectInspector(await getInspectorWebSocketUrl(INSPECTOR_PORT));
+    try {
+      await inspector.send('Debugger.enable');
+      for (const [fn, source] of [
+        ['check', 'packages/check/match.js'],
+        ['isSslConnection', 'packages/force-ssl-common/force_ssl_common.js'],
+      ]) {
+        const { script, map } = await functionMap(inspector, `packageProbe.${fn}`);
+        const { scriptSource } = await inspector.send('Debugger.getScriptSource', {
+          scriptId: script.scriptId,
+        });
+        expect(scriptSource).toContain('__rspack_graph.js');
+        const original = await fs.readFile(path.resolve(__dirname, '../..', source), 'utf8');
+        expect(fixtureSource(map, source, original)).toBe(`meteor://💻app/${source}`);
+      }
+      const { result } = await inspector.send('Runtime.evaluate', {
+        expression: `(() => {
+          const api = globalThis.packageProbe;
+          if (api.check !== check || check !== Package.check.check ||
+              api.Match !== Match || Match !== Package.check.Match ||
+              api.isSslConnection !== Package['force-ssl-common'].isSslConnection) return false;
+          try { api.check({ id: 1 }, null); }
+          catch (error) {
+            return error instanceof Match.Error && error.sanitizedError instanceof Meteor.Error &&
+              error.message.includes('{"id":1}');
+          }
+          return false;
+        })()`,
+      });
+      expect(result.value).toBe(true);
+    } finally {
+      inspector.close();
+    }
+  }, 600000);
+
   async function checkBuild(
     mode,
     transpiler,
