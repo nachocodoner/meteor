@@ -13,12 +13,12 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 // (CRLF in react-fast-refresh). Check each complete combination, rather
 // than ignoring lazy files or normalizing arbitrary plugin source.
 const coldPlugins = {
-  ecmascript: '21fc86aabda3e4910939d9bbf9a8a4a4550ed64c4221107842e4ff95f1f98e42',
-  typescript: 'bb8abcf89fe3480d23041ddf38a35c72995d9ba7d6a0fa299fc768533ae4f515',
+  ecmascript: '56507d16dd8648c78cb8b96f150808f126b31317ba218bfdbf55920f659182d6',
+  typescript: '181c0136b9760e9430a6ff3c0b9fd7ec74e56056fa90ccb6f7b80e0f7eb0c5f4',
 };
 const cachedPlugins = {
-  ecmascript: 'c4d844fb76a9c8e4a2fa76540fa5a5f1fffc595c1137020ed58c4d59fc0703a1',
-  typescript: 'd2635c94060653a55fb12744d30ece4abeb11c227edf2944f065eb90437f21b8',
+  ecmascript: 'abc4cc90245300a88cdf49e915b72d49b3c426c1949bd1884f62d63209f06501',
+  typescript: 'b61761d8b673d376fabfc1c6fea1a6b745bd41f5ee36bcb404d1c4cb22a5a3d5',
 };
 const serverKit = {
   manifest: 'f0d790502c19eb5db50e424d65612629c694528d4692fe5692c498326b4c7f91',
@@ -30,8 +30,8 @@ const serverKit = {
 const reviews = [
   { // Original Mongo + DDP graph with its own Rspack configuration.
     batches: 70,
-    cold: 'a387d96be134158b73f21776b395624fc3f5a463bd7237cca089bf74f23f3b50',
-    cached: '4503edd1b199129c7239ea5131bdf55f1a6eaa65e9e7ede3f118c62f96af3948',
+    cold: 'bef946da8380412a2a40100f9c61a0d4a54785359d80844ed3bcce8980b4e895',
+    cached: '94a5d93ec264d816664a63d4d95afe169da80f014d2650325d845c1002c16d0a',
     app: '4ce25c7fff5f1f6482a468e249e5c81811799e54e4494bd410debd152d251cb1',
     appLock: '53b1aafa6d0d9432baed8db6b85a55c7a5cdabee848dbf3352ff983d8f697973',
     config: '6c75c8a1de7e9978ec01088e6c789b1922a94d8757b8c9df66e36a45e19e096e',
@@ -39,8 +39,8 @@ const reviews = [
   },
   { // Same application with the packaged native server output.
     batches: 70,
-    cold: '0c4dd3d3c9d1139a3527f0c316a0b70c01d3bc3785b0b041cbfbb718e0e0e659',
-    cached: '717023008dd68173d8abdcff0ad7f044f9e7b86a96d23f6297b1e305bb2081e5',
+    cold: '6cdf2b508046999a0bee9ccabe357bdca9d5b68ecf6363dfa3b927fb21184577',
+    cached: 'e568c0c9c3d1123ce3dacb9e4a2a749a06406a4ab735ffa947ca095e0028b870',
     app: '4ce25c7fff5f1f6482a468e249e5c81811799e54e4494bd410debd152d251cb1',
     appLock: '11db667dedbf84b9a2d67fc0f69d90c64207c59bc3e8c04e650d01fc9a09ecd8',
     config: '4134039b9fb7485c7886f99c62d3bf5f795e6e8a388fa5b0602b133c86c58473',
@@ -48,8 +48,8 @@ const reviews = [
   },
   { // tools/e2e-tests/apps/tla: the app precedes facts-base in the queue.
     batches: 47,
-    cold: '99e54beb628bc021dce3e104963c63b0990390c920e818a94fd0ba9c8fc99460',
-    cached: '642c50b639b2d33cea2fc29349db9e4f686c4e4b531edcdd67057dd1ab2bb564',
+    cold: '214d2ede11922c659c3444c7a18fefe7bc36d2815062a3c86e477390f8050cf9',
+    cached: 'ff95e921a8b0e808eb01d591cd619ce18e53e734728be907118db8b935abb306',
     app: 'e67dab9471c8e3ced547f67bbb409cfc30e79a0534eca281880ff0111084a7db',
     appLock: '5dad917a0c9cb71ddb6465ead54c1686586425c9e8d432edd99c57356563e56a',
     config: '30d03ba1fd61b4acafa2f0e1cbb7c59a08137b5800260029b419e8d95d8b30dd',
@@ -73,8 +73,8 @@ function compilerDigest({ name, plugins }) {
 const developmentCompilers = new Set([
   coldPlugins.ecmascript,
   cachedPlugins.ecmascript,
-  '6a0eb45df48dca7ab10411d3ebd132b6de83e4949d0388a54fe34442fd5a1f9f',
-  'b3cb84096f06bb7c539c63f17c053cb4f9f087e3c9b777242bd6e8cd012dd708',
+  '077593568f3138292e08777588939440921d990b503524092426cfddf4fc782a',
+  'ef38e57c14520892119e4b10db853cd9f8b4533397babcb9e80adbe6afad8ba4',
 ]);
 
 export function reviewedEntryCompiler(provider) {
